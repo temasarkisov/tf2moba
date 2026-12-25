@@ -10,6 +10,9 @@ var wpn: Dictionary
 var gear: Dictionary
 var title := ""
 var bot: Bot = null        # null = human
+var seat: Seat = null      # online host: a guest plays this hero
+var nick := ""             # name of the person who plays, "" for bots
+var shots := 0             # counts shots, see World._dice()
 
 # levels, see levels.gd
 var level := 1
@@ -54,6 +57,7 @@ var cloak_t := 0.0
 var ringer := false
 var disguise := ""
 var disguise_items: Array[String] = []
+var disguise_title := ""
 var disguise_t := 0.0      # > 0 while putting the disguise on
 var razor_cd := 0.0
 var jet := false
@@ -80,6 +84,7 @@ func equip(c: String, i: Array[String]) -> void:
 	items = i.duplicate()
 	def = Defs.CLASSES[cls]
 	radius = def.radius
+	title = nick if nick != "" else String(def.name)
 	tune()
 
 

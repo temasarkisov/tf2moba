@@ -1,7 +1,7 @@
 # TF2 MOBA
 
 A 2D arena MOBA with Team Fortress 2 classes and a worn 1960s industrial look.
-3 against 3, two lanes. You play one hero; bots play the other five.
+3 against 3, two lanes. Play alone with bots, or online with up to 5 friends.
 
 ![A match](docs/match.png)
 ![Class menu](docs/menu.png)
@@ -12,7 +12,7 @@ You need a computer with a keyboard and mouse. You do not need Godot.
 Download the game from the [Releases page](https://github.com/temasarkisov/tf2moba/releases/latest).
 
 **Windows**
-1. Download `TF2MOBA-windows.zip` and unzip it.
+1. Download `TF2MOBA-windows.zip` and unzip it. Keep all files together in one folder.
 2. Open `TF2MOBA.exe`.
 3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
 
@@ -23,7 +23,22 @@ Download the game from the [Releases page](https://github.com/temasarkisov/tf2mo
 
 The warnings appear because the game is not signed with a paid developer certificate.
 
-There is no online play yet: you play with and against bots.
+## Play with friends
+
+1. Everybody needs the same version of the game.
+2. One person clicks **Play with friends**, then **Make a room**, and sends the code to the others.
+3. The others click **Play with friends**, type or paste the code, and click **Join**.
+4. Choose teams and classes. The person who made the room (the host) starts the match.
+
+- Up to 6 people, in one team or against each other. Bots play the other heroes.
+- A friend can join a running match. When somebody leaves, a bot takes over; with the same code they come back.
+- The match runs on the computer of the host. When the host leaves, it ends for everybody.
+- The delay is under the small map, for example `42 ms, direct`. Below about 100 ms you hardly notice it.
+- A direct connection is the fastest. Then the computers know each other's internet address (IP).
+- Not every network allows a direct connection. Then the messages go over a small server, and if that does not work
+  either, over free public message servers. The game always uses the fastest way that works and can change it during a match.
+- **It does not connect, or it is slow?** Turn your VPN off or on, or try another network. Windows may ask if the game can
+  use the network: allow it. **Copy report** in the room gives a text that helps to find the problem.
 
 ## Controls
 
@@ -101,20 +116,40 @@ godot --path .
 | `scripts/sim/levels.gd` | XP, levels and the list of upgrades. |
 | `scripts/sim/goals.gd` | Supply points, camps and the briefcase. |
 | `scripts/sim/bot.gd` | How bots think. |
+| `scripts/net/` | Online play, see below. |
 | `scripts/view/` | Drawing, screen info, menu, sound. `art.gd` has the colors and characters, `rig.gd` how bodies move, `ground.gd` the map materials. |
 
 The rules do not know about graphics or the keyboard: every hero gets a small `Cmd` object each tick.
-Touch controls or online play can fill in the same object later.
+Bots, the keyboard and friends over the internet all fill in the same object.
+
+### How online play works
+
+The host runs the real match. Guests send their `Cmd` objects and get about 30 small pictures of the match per second.
+
+| File | What is inside |
+|---|---|
+| `online.gd` | The room: who is there, start, leave, come back. |
+| `wire.gd`, `net_line.gd` | Find each other with the room code over public message servers. Everything there is encrypted. |
+| `net_link.gd` | The connection to one friend: tries all ways at the same time and uses the fastest. |
+| `net_host.gd`, `seat.gd` | Host: takes the commands of the guests and sends pictures. |
+| `net_guest.gd` | Guest: the own hero moves and shoots at once, without waiting for the host. |
+| `lag.gd` | Host: a shot hits what the guest saw on their screen, and guests get a fair time to dodge. |
+| `pack.gd` | The message format. **Change `VERSION` when you change messages, rules or numbers.** |
+
+The small server is the same as in [Twin Beacons](https://github.com/temasarkisov/twin-beacons); its `server/` folder explains
+how to make your own. Put yours into `OWN_SERVER` in `net_link.gd`, or leave it empty.
 
 ## Tests
 
 ```
-godot --headless --script tests/sim_test.gd            # rules and map, a few seconds
+python3 tests/run_all.py                               # rules, map and online play, about 1 minute, no internet needed
+python3 tests/online_test.py                           # a real match with 4 games over the internet, 30 seconds
+python3 tests/wire_test.py                             # connections: direct, own server, public servers, broken ones
 python3 tests/balance_report.py 30                     # 30 bot matches, about 1 minute: win rate per class and item
 godot --path . --script tests/capture.gd -- input      # real window with real keys and clicks, pictures go to shots/
 ```
 `capture.gd` also knows `menu`, `end`, `boss`, `tricks`, `base`, `goals` (objectives and upgrades),
-`motion` (several moments of one movement in one picture), `perf` (speed), or a class name.
+`friends` (the online screens), `motion` (several moments of one movement in one picture), `perf` (speed), or a class name.
 
 On a Mac, the same pictures without opening a window (you can keep working):
 
@@ -126,4 +161,5 @@ python3 tests/capture_bg.py input
 
 A fan-made hobby project, not connected to Valve. Team Fortress 2 and its names belong to Valve.
 Made with Godot 4.8. Graphics and sounds are made in code; there are no Valve files here.
+Online play uses [webrtc-native](https://github.com/godotengine/webrtc-native) (licenses in `addons/webrtc_native/`).
 Font: Barlow Condensed by The Barlow Project Authors (SIL Open Font License, see `fonts/OFL.txt`).

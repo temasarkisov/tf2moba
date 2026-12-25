@@ -58,6 +58,10 @@ var windup := 0.0          # boss stomp warning
 var windup_pos := Vector2.ZERO
 var attackers := {}        # hero id -> time of last hit (assists, tower and boss anger)
 
+# online play
+var lag := 0.0             # host: how many seconds later the player of this hero sees things (0 = at once)
+var off := Vector2.ZERO    # guest: a small correction of the place that fades away, only for drawing
+
 
 func hp_frac() -> float:
 	return hp / max_hp

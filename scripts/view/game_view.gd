@@ -109,7 +109,7 @@ func va(a: float) -> float:
 
 ## Position between the last two simulation steps, for smooth motion on fast screens.
 func smooth(u: Unit) -> Vector2:
-	return vp(u.pos if frozen else u.prev_pos.lerp(u.pos, Engine.get_physics_interpolation_fraction()))
+	return vp(u.pos if frozen else u.prev_pos.lerp(u.pos, Engine.get_physics_interpolation_fraction()) + u.off)
 
 
 func can_see(u: Unit) -> bool:
@@ -168,6 +168,9 @@ func _sync_units(dt: float) -> void:
 			continue
 		alive[u.id] = true
 		var n: Layer = _nodes.get(u.id)
+		if n != null and _units[u.id] != u:   # online: it was hidden for a moment and is a new object now
+			n.queue_free()
+			n = null
 		if n == null:
 			n = _layer(_draw_unit.bind(u), 3)
 			_nodes[u.id] = n
@@ -1090,7 +1093,9 @@ func _draw_bars(ci: Layer) -> void:
 		var top := p + Vector2(0, -h.radius - 32)
 		var ours := h.team == team or looks_friendly(h)
 		var col := Color("b4d683") if h == me else (FRIEND if ours else Art.DANGER)
-		var shown: String = Defs.CLASSES[h.disguise].name if looks_friendly(h) else h.title
+		var shown: String = h.title
+		if looks_friendly(h):
+			shown = h.disguise_title if h.disguise_title != "" else String(Defs.CLASSES[h.disguise].name)
 		if h == me:
 			shown = "" if h.disguise == "" else "Disguised: " + Defs.CLASSES[h.disguise].name
 		if shown != "":

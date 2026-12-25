@@ -4,11 +4,13 @@ extends Control
 
 signal play(cls: String, items: Array[String], team: int)
 signal back()
+signal friends()
 
 var cls := "soldier"
 var loadouts := {}          # class -> chosen items, remembered while the game runs
 var team := 0
 var in_match := false       # true: opened from a running match
+var in_room := false        # true: opened from the room with friends
 var sfx: Sfx
 var time := 0.0
 var buttons: Array[Dictionary] = []
@@ -54,6 +56,7 @@ func _press(id: String) -> void:
 			items.assign(loadouts[cls])
 			play.emit(cls, items, team)
 		"back": back.emit()
+		"friends": friends.emit()
 
 
 func _hot(r: Rect2) -> bool:
@@ -79,8 +82,8 @@ func _draw() -> void:
 	draw_rect(Rect2(0, 0, o.x + 620, size.y), Color(0, 0, 0, 0.26))
 	draw_rect(Rect2(0, 0, size.x, 5), Art.TEAM[team])
 
-	Art.text(self, o + Vector2(60, 66), "CHANGE CLASS" if in_match else "TF2 MOBA", 60, Art.CREAM, 0, 0, Art.BOLD)
-	Art.text(self, o + Vector2(62, 110), "You change at your next respawn" if in_match else "3 against 3. Two lanes. Limited ammo.", 21, Art.MUTED, 0, 0, Art.BODY)
+	Art.text(self, o + Vector2(60, 66), "CHANGE CLASS" if in_match or in_room else "TF2 MOBA", 60, Art.CREAM, 0, 0, Art.BOLD)
+	Art.text(self, o + Vector2(62, 110), "You change at your next respawn" if in_match else "For the next match with your friends" if in_room else "3 against 3. Two lanes. Limited ammo.", 21, Art.MUTED, 0, 0, Art.BODY)
 
 	var rows := ["Offense", "Defense", "Support"]
 	for i in 9:
@@ -152,7 +155,11 @@ func _draw_detail(o: Vector2) -> void:
 
 	# team and start
 	var by := o.y + 780
-	if not in_match:
+	if not in_match and not in_room:
+		var f := Rect2(x + 272, by - 64, 564, 52)
+		Art.panel(self, f, Color(1, 1, 1, 0.14 if _hot(f) else 0.06), Color(1, 1, 1, 0.3 if _hot(f) else 0.14))
+		Art.label(self, f.get_center(), "Play with friends", 22, Art.CREAM, 1)
+		buttons.append({"r": f, "id": "friends"})
 		for t in 2:
 			var r := Rect2(x + t * 128, by, 120, 60)
 			var on := team == t
@@ -166,7 +173,7 @@ func _draw_detail(o: Vector2) -> void:
 		buttons.append({"r": r, "id": "back"})
 	var go := Rect2(x + 272, by, 564, 60)
 	Art.panel(self, go, Art.GOLD.lightened(0.15) if _hot(go) else Art.GOLD, Color(0, 0, 0, 0), 0)
-	Art.label(self, go.get_center(), "Use after respawn" if in_match else "Play", 26, Art.INK, 1)
+	Art.label(self, go.get_center(), "Use after respawn" if in_match else "Use this class" if in_room else "Play", 26, Art.INK, 1)
 	buttons.append({"r": go, "id": "play"})
 
 

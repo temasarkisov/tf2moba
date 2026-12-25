@@ -30,6 +30,7 @@ func _run(args: PackedStringArray) -> void:
 		"tricks": await _tricks()
 		"perf": await _perf()
 		"base": await _base()
+		"friends": await _friends()
 		"goals": await _goals()
 		"motion": await _motion()
 		_: await _match(what, args)
@@ -259,6 +260,61 @@ func _match(cls: String, args: PackedStringArray) -> void:
 			if main.me.alive and main.autopilot.target != null and k > 8:
 				break
 		await shot("%s_%d" % [cls, i + 1])
+
+
+## The screens for playing with friends. Nothing is sent over the internet here.
+func _friends() -> void:
+	await button(main.menu, "friends")
+	check(main.room.visible and not main.menu.visible, "the button opens the friends screen")
+	main.room.name_box.text = "Host"
+	main.room.code_box.text = "ABCD"
+	await button(main.room, "join")
+	check(main.room.problem != "", "a wrong code is explained")
+	await shot("friends_door")
+	var o: Online = main.online
+	o.nick = "Host"
+	Wire.offline = true
+	o.create(0)
+	var who := [[1, "Анна", "medic", "direct", 38], [3, "Maximilian_007", "spy", "own server", 74], [5, "Kim", "engineer", "HiveMQ", 212]]
+	for w: Array in who:
+		var s := o.spots[w[0]]
+		s.who = "friend"; s.nick = w[1]; s.cls = w[2]; s.items = Defs.default_items(w[2]); s.way = w[3]; s.delay = w[4]
+	mouse(Vector2(1300, 810))
+	await wait(0.2)
+	await shot("friends_room")
+	await button(main.room, "class")
+	await wait(0.1)
+	await shot("friends_class")
+	await button(main.menu, "class:heavy")
+	await button(main.menu, "play")
+	check(o.spots[0].cls == "heavy" and main.room.visible and not main.menu.visible, "the class is chosen for the room")
+	await button(main.room, "start")
+	check(main.world != null and main.world.heroes[1].title == "Анна", "start opens the match")
+	for i in 4: main.world.heroes[i].pos = Vector2(1300 + i * 130, 3700 - (i % 2) * 170)
+	main.world.heroes[3].hidden = [false, false] as Array[bool]
+	await wait(0.6)
+	await shot("friends_match")
+	key(KEY_ESCAPE, true)
+	key(KEY_ESCAPE, false)
+	await wait(0.2)
+	var t: float = main.world.time
+	await wait(0.3)
+	check(main.paused and main.world.time > t, "the match goes on behind the menu")
+	await shot("friends_pause")
+	await button(main.hud, "resume")
+	main.world.damage(main.world.cores[1], 99999.0, main.me, "test")
+	for u: Unit in main.world.towers:
+		if u.team == 1: main.world.damage(u, 99999.0, main.me, "test")
+	main.world.damage(main.world.cores[1], 99999.0, main.me, "test")
+	await wait(0.4)
+	await shot("friends_result")
+	await button(main.hud, "room")
+	check(main.world == null and main.room.visible and o.active(), "back to the room")
+	o.role = "guest"
+	await wait(0.1)
+	await shot("friends_guest")
+	await button(main.room, "leave")
+	check(o.role == "" and main.room.visible, "leave closes the room")
 
 
 ## Both bases: spawn circle, cabinets, teleporter pad and core.

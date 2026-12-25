@@ -1,7 +1,10 @@
 extends Node
 ## Joins everything: menu -> match -> result. Reads keyboard and mouse for the player.
+## With friends: menu -> room -> match -> result -> room. See scripts/net/online.gd.
 
 var menu := Menu.new()
+var room := Room.new()
+var online := Online.new()
 var sfx := Sfx.new()
 var ui := CanvasLayer.new()
 var world: World
@@ -19,12 +22,34 @@ func _ready() -> void:
 	add_child(ui)
 	menu.sfx = sfx
 	ui.add_child(menu)
+	room.sfx = sfx
+	room.online = online
+	room.visible = false
+	ui.add_child(room)
 	menu.play.connect(_on_menu_play)
 	menu.back.connect(_close_class_menu)
+	menu.friends.connect(func() -> void:
+		menu.visible = false
+		room.visible = true
+		_keep_class())
+	room.action.connect(_on_room)
+	online.started.connect(_on_online_start)
+	online.stopped.connect(_to_room)
+	online.ended.connect(func(why: String) -> void:
+		room.problem = why
+		_to_room())
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		online.leave()   # the friends see at once that we are gone
 
 
 func _on_menu_play(cls: String, items: Array[String], team: int) -> void:
-	if menu.in_match:
+	if online.active():
+		online.pick(cls, items)
+		_close_class_menu()
+	elif menu.in_match:
 		me.next_cls = cls
 		me.next_items = items
 		_close_class_menu()
@@ -45,18 +70,25 @@ func start_match(cls: String, items: Array[String], team: int, match_seed := 0) 
 		for n in (2 if t == team else 3):
 			var c: String = pool.pop_at(rng.randi() % pool.size())
 			roster.append({"team": t, "cls": c, "items": Defs.random_items(c, rng)})
-	world = World.new()
-	world.setup(roster, match_seed)
-	me = world.heroes[0]
+	var w := World.new()
+	w.setup(roster, match_seed)
+	_show_match(w, w.heroes[0])
+
+
+func _show_match(w: World, player: Hero) -> void:
+	world = w
+	me = player
 	view = GameView.new()
 	add_child(view)
 	view.setup(world, me, sfx)
 	view.mouse_screen = get_viewport().get_visible_rect().size * Vector2(0.5, 0.3)
 	hud = Hud.new()
+	hud.net = online if online.active() else null
 	ui.add_child(hud)
 	hud.setup(world, me, view)
 	hud.action.connect(_on_hud)
 	menu.visible = false
+	room.visible = false
 	pick = 0
 	_pause(false)
 
@@ -69,9 +101,45 @@ func end_match() -> void:
 		n.hide()
 		n.set_process(false)
 		n.queue_free()
-	world.dispose()
+	if hud.net == null:   # online.gd cleans up its own matches
+		world.dispose()
 	world = null
 	me = null
+
+
+# --- with friends -----------------------------------------------------------
+
+func _keep_class() -> void:
+	online.cls = menu.cls
+	online.items.assign(menu.loadouts[menu.cls])
+
+
+func _on_room(id: String) -> void:
+	match id:
+		"start": online.start()
+		"back":
+			room.visible = false
+			menu.visible = true
+		"class":
+			menu.in_room = true
+			menu.team = Online.team_of(online.mine)
+			menu.visible = true
+			menu.move_to_front()
+
+
+func _on_online_start() -> void:
+	end_match()
+	_close_class_menu()
+	_show_match(online.world, online.me)
+
+
+## The match with friends is over, or the room is gone.
+func _to_room() -> void:
+	end_match()
+	menu.visible = false
+	menu.in_match = false
+	menu.in_room = false
+	room.visible = true
 
 
 func _on_hud(id: String) -> void:
@@ -79,6 +147,24 @@ func _on_hud(id: String) -> void:
 		pick = int(id.get_slice(":", 1))
 		hold_fire = true
 		return
+	if online.active():
+		match id:
+			"again":
+				end_match()
+				online.start()
+				return
+			"room":
+				online.stop()
+				return
+			"code":
+				room.copy("code", Wire.show_code(online.code))
+				hud.show_banner("The code is copied. Send it to a friend.", Art.CREAM)
+				_pause(false)
+				return
+			"menu":
+				online.leave()
+				_to_room()
+				return
 	match id:
 		"resume": _pause(false)
 		"mute": sfx.muted = not sfx.muted
@@ -99,13 +185,15 @@ func _on_hud(id: String) -> void:
 func _close_class_menu() -> void:
 	menu.visible = false
 	menu.in_match = false
-	_pause(false)
+	menu.in_room = false
+	if world != null:
+		_pause(false)
 
 
 func _pause(on: bool) -> void:
 	paused = on
 	hud.paused = on
-	view.frozen = on
+	view.frozen = on and not online.active()   # nobody can stop a match with friends
 
 
 func _input(ev: InputEvent) -> void:
@@ -114,7 +202,11 @@ func _input(ev: InputEvent) -> void:
 
 
 func _unhandled_key_input(ev: InputEvent) -> void:
-	if world == null or not ev.is_pressed() or ev.is_echo():
+	if not ev.is_pressed() or ev.is_echo():
+		return
+	if world == null:
+		if ev.keycode == KEY_ESCAPE and menu.in_room:
+			_close_class_menu()
 		return
 	if ev.keycode == KEY_ESCAPE and world.winner < 0:
 		if menu.visible: _close_class_menu()
@@ -123,11 +215,21 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 	elif ev.physical_keycode in [KEY_2, KEY_KP_2]: pick = 2
 
 
+func _process(_dt: float) -> void:
+	online.tick()
+
+
 func _physics_process(dt: float) -> void:
-	if world == null or paused:
+	online.tick()
+	if world == null or (paused and not online.active()):
 		return
-	var c := _read_input() if autopilot == null else autopilot.think(dt)
-	world.step(dt, {me.id: c})
+	var c := _read_input()
+	if autopilot != null:
+		c = autopilot.think(dt) if me.alive else Cmd.new()
+	if online.active():
+		online.step(c)
+	else:
+		world.step(dt, {me.id: c})
 	view.consume(world.events)
 	hud.consume(world.events)
 	world.events.clear()
@@ -138,7 +240,7 @@ func _read_input() -> Cmd:
 	c.aim = view.aim_world
 	c.pick = pick
 	pick = 0
-	if menu.visible:
+	if menu.visible or paused:
 		return c
 	var v := Vector2(
 		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT))

@@ -10,6 +10,7 @@ const LINE_OFF := Color(0, 0, 0, 0)
 var world: World
 var me: Hero
 var view: GameView
+var net: Online = null      # not null: a match with friends
 var paused := false
 var feed: Array[Dictionary] = []
 var banner := ""
@@ -134,6 +135,8 @@ func _draw() -> void:
 	_draw_ammo()
 	_draw_abilities()
 	_draw_banner()
+	if net != null:
+		_draw_net()
 	if world.winner < 0 and not paused:
 		_draw_offer()
 	if world.winner >= 0:
@@ -341,7 +344,7 @@ func _draw_health() -> void:
 	var hp := str(ceili(me.hp))
 	Art.text(self, box.position + Vector2(94, 42), hp, 52, col if me.hp_frac() <= 1.0 else Color("b4d683"), 0, 0, Art.BOLD)
 	Art.text(self, box.position + Vector2(100 + Art.text_width(hp, 52, Art.BOLD), 52), "/ %d" % int(me.max_hp), 20, Art.MUTED)
-	Art.label(self, box.position + Vector2(238, 24), me.title, 20, Art.CREAM)
+	Art.label(self, box.position + Vector2(238, 24), me.def.name, 20, Art.CREAM)
 	Art.text(self, box.position + Vector2(238, 46), me.wpn.name, 16, Art.MUTED, 0, 0, Art.BODY)
 	Art.text(self, box.position + Vector2(238, 65), me.gear.name, 16, Art.MUTED, 0, 0, Art.BODY)
 
@@ -461,6 +464,14 @@ func _draw_abilities() -> void:
 		x += w + 6
 
 
+## The connection to the friends.
+func _draw_net() -> void:
+	var bad := net.in_trouble()
+	Art.text(self, MAP_AT + Vector2(-5, MAP_SIZE.y + 20), net.note(), 16, Art.GOLD if bad else Art.CREAM.darkened(0.15), 0, 4, Art.BODY)
+	if bad and world.winner < 0:
+		Art.text(self, Vector2(size.x * 0.5, 150), "No answer from the host. Please wait…", 24, Art.GOLD, 1, 5)
+
+
 func _draw_banner() -> void:
 	if banner_t <= 0.0 or world.winner >= 0 or paused:
 		return
@@ -503,12 +514,18 @@ func _draw_pause() -> void:
 	_draw_upgrades(Rect2(c.x + 206, c.y - 210, 340, 420))
 	Art.panel(self, Rect2(c.x - 200, c.y - 210, 400, 420), Color(Art.PANEL, 0.97))
 	draw_rect(Rect2(c.x - 200, c.y - 210, 400, 3), Art.TEAM[me.team])
-	Art.text(self, c + Vector2(-160, -164), "PAUSED", 40, Art.CREAM, 0, 0, Art.BOLD)
+	Art.text(self, c + Vector2(-160, -164), "PAUSED" if net == null else "MENU", 40, Art.CREAM, 0, 0, Art.BOLD)
 	_button(Rect2(c.x - 160, c.y - 120, 320, 52), "Continue", "resume", true)
 	_button(Rect2(c.x - 160, c.y - 58, 320, 52), "Change class", "class")
 	_button(Rect2(c.x - 160, c.y + 4, 320, 52), "Sound: " + ("off" if view.sfx.muted else "on"), "mute")
-	_button(Rect2(c.x - 160, c.y + 66, 320, 52), "Leave match", "menu")
-	Art.text(self, c + Vector2(0, 166), "WASD  move     Mouse  aim     1 / 2  upgrade     Esc  pause", 16, Art.MUTED, 1, 0, Art.BODY)
+	if net == null:
+		_button(Rect2(c.x - 160, c.y + 66, 320, 52), "Leave match", "menu")
+		Art.text(self, c + Vector2(0, 166), "WASD  move     Mouse  aim     1 / 2  upgrade     Esc  pause", 16, Art.MUTED, 1, 0, Art.BODY)
+		return
+	_button(Rect2(c.x - 160, c.y + 66, 154, 52), "Copy code", "code")
+	_button(Rect2(c.x + 6, c.y + 66, 154, 52), "Leave", "menu")
+	Art.text(self, c + Vector2(0, 150), "The match goes on while this menu is open.", 17, Art.CREAM, 1, 0, Art.BODY)
+	Art.text(self, c + Vector2(0, 176), "It ends for everybody if you leave." if net.role == "host" else "If you leave, a bot plays your hero.", 17, Art.MUTED, 1, 0, Art.BODY)
 
 
 ## The list in the pause menu: chosen upgrades and when the next one comes.
@@ -553,11 +570,18 @@ func _draw_result() -> void:
 			draw_rect(Rect2(c.x - 440, c.y + y - 25, 4, 50), Art.TEAM[t])
 			Art.hero(self, c + Vector2(-406, y), 0.4, 0.66, {"cls": h.cls, "items": h.items, "team": t})
 			Art.text(self, c + Vector2(-366, y - 9), h.title + ("  (you)" if h == me else ""), 21, Art.CREAM)
-			Art.text(self, c + Vector2(-366, y + 12), "%s, %s" % [h.wpn.name, h.gear.name], 15, Art.MUTED, 0, 0, Art.BODY)
+			Art.text(self, c + Vector2(-366, y + 12), ("" if h.nick == "" else h.def.name + ":  ") + "%s, %s" % [h.wpn.name, h.gear.name], 15, Art.MUTED, 0, 0, Art.BODY)
 			var vals := [h.level, h.kills, h.deaths, h.assists, roundi(h.damage_done), roundi(h.healing_done)]
 			for i in vals.size():
 				Art.text(self, c + Vector2(cols[i][1], y), str(vals[i]), 24, Art.CREAM if vals[i] > 0 else Color(Art.MUTED, 0.6), 1)
 			y += 54
 		y += 16
+	if net != null and net.role == "guest":
+		_button(Rect2(c.x - 440, c.y + 252, 220, 52), "Leave", "menu")
+		Art.text(self, c + Vector2(-192, 278), "The host can start the next match.", 20, Art.MUTED, 0, 0, Art.BODY)
+		return
 	_button(Rect2(c.x - 440, c.y + 252, 300, 52), "Play again", "again", true)
+	if net != null:
+		_button(Rect2(c.x - 128, c.y + 252, 220, 52), "Back to the room", "room")
+		return
 	_button(Rect2(c.x - 128, c.y + 252, 220, 52), "Menu", "menu")
