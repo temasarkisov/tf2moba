@@ -8,3 +8,4 @@ var fire := false          # left mouse
 var alt := false           # right mouse
 var ability := false       # space
 var special := false       # E
+var pick := 0              # 1 or 2 = choose this upgrade

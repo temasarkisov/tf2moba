@@ -13,6 +13,7 @@ var sfx: Sfx
 var time := 0.0
 var buttons: Array[Dictionary] = []
 var mouse := Vector2.ZERO
+var rig := Rig.new()        # the characters breathe
 var sample := Hero.new()    # used to list the abilities of the chosen class
 
 
@@ -25,6 +26,7 @@ func _ready() -> void:
 
 func _process(dt: float) -> void:
 	time += dt
+	rig.clock = time
 	if visible:
 		queue_redraw()
 
@@ -90,12 +92,15 @@ func _draw() -> void:
 		_tile(r, on, "class:" + id)
 		var at := r.position + Vector2(80, 76)
 		Art.glow(self, at + Vector2(9, 12), 62, 56, Color(0, 0, 0, 0.6))
-		Art.hero(self, at, -PI * 0.5, 1.4, {"cls": id, "items": loadouts[id], "team": team})
+		Art.hero(self, at, -PI * 0.5, 1.4, {"cls": id, "items": loadouts[id], "team": team, "rig": rig})
 		Art.label(self, r.position + Vector2(80, 144), Defs.CLASSES[id].name, 19, Art.CREAM if on or _hot(r) else Art.MUTED, 1)
 
-	var tips := ["Robots walk down both lanes. Help yours break the towers.", "When both towers of a lane are gone, the core can be destroyed."]
+	var tips := ["Robots walk down both lanes. Help yours break the towers, then the core.",
+		"Fights and robots give XP. Choose an upgrade at levels 3, 6 and 9.",
+		"Hold the supply points for ammo, health and XP.",
+		"Clear camps for supplies. Bring the briefcase home to break towers faster."]
 	for i in tips.size():
-		Art.text(self, o + Vector2(62, 806 + i * 26), tips[i], 18, Art.MUTED, 0, 0, Art.BODY)
+		Art.text(self, o + Vector2(62, 800 + i * 25), tips[i], 18, Art.MUTED, 0, 0, Art.BODY)
 	_draw_detail(o)
 
 
@@ -108,7 +113,7 @@ func _draw_detail(o: Vector2) -> void:
 	var x := o.x + 690
 	var hero_at := o + Vector2(792, 168)
 	Art.glow(self, hero_at + Vector2(16, 24), 140, 128, Color(0, 0, 0, 0.7))
-	Art.hero(self, hero_at, -PI * 0.5 + sin(time * 0.7) * 0.10, 2.3, {"cls": cls, "items": items, "team": team})
+	Art.hero(self, hero_at, -PI * 0.5 + sin(time * 0.7) * 0.10, 2.3, {"cls": cls, "items": items, "team": team, "rig": rig})
 	Art.text(self, Vector2(x + 235, o.y + 70), d.name.to_upper(), 58, Art.CREAM, 0, 0, Art.BOLD)
 	Art.text(self, Vector2(x + 237, o.y + 114), d.role, 21, Art.MUTED, 0, 0, Art.BODY)
 	_stat(Vector2(x + 237, o.y + 156), "Health", sample.max_hp / 325.0, str(int(sample.max_hp)))

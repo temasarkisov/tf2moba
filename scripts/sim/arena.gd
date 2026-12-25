@@ -4,9 +4,9 @@ extends RefCounted
 ## so both teams and both lanes are always exactly equal.
 
 const TILE := 80.0
-const COLS := 40
-const ROWS := 70
-const SIZE := Vector2(3200, 5600)
+const COLS := 36
+const ROWS := 58
+const SIZE := Vector2(COLS, ROWS) * TILE
 const CELL := 40.0  # path-finding cell
 
 enum { GROUND, WALL, WATER, BUSH }
@@ -15,46 +15,40 @@ enum { GROUND, WALL, WATER, BUSH }
 ## Keep columns 6-11 free: that is the lane where robots walk.
 ## Every passage must be at least 2 tiles wide, or bots cannot use it.
 const QUARTER: Array[String] = [
-	"######..............",
-	"######..............",
-	"#####...............",
-	"####................",
-	"###.................",
-	"##..................",
-	"#...................",
-	"#...................",
-	"#...................",
-	"#...................",
-	"##..........####....",
-	"##..........####....",
-	"bbb.........##......",
-	"bbb.................",
-	".................##.",
-	"##...........bb..##.",
-	"##...........bb.....",
-	"............###.....",
-	"....bb......###..bbb",
-	"....bb...........bbb",
-	"###.............bbbb",
-	"###.........##......",
-	"............##......",
-	"....................",
-	"bb............###...",
-	"bb............###...",
-	"bb..........bb......",
-	"............bb......",
-	"..##................",
-	"..##........##...www",
-	"............##..ww..",
-	"....................",
-	"bbb.................",
-	"bbb...........##....",
-	"bbb...........##....",
+	"#####.............",
+	"####..............",
+	"###...............",
+	"##................",
+	"#.................",
+	"#.................",
+	"#.................",
+	"..................",
+	"##................",
+	"##..........###...",
+	"bb..........###...",
+	"bb............bb..",
+	"bb............bb..",
+	"..................",
+	"##..............##",
+	"##..............##",
+	"............##....",
+	"....bb......##....",
+	"....bb..........bb",
+	"###.............bb",
+	"###.........##..bb",
+	"............##....",
+	"..................",
+	"bb.............www",
+	"bb..........bbww..",
+	"............bb....",
+	"##................",
+	"............##....",
+	"............##....",
 ]
 
-const LANE_X: Array[float] = [800.0, 2400.0]
-const TOWER_X: Array[float] = [600.0, 2600.0]
-const BOSS_POS := Vector2(1600, 2800)
+const LANE_X: Array[float] = [720.0, 2160.0]
+const TOWER_X: Array[float] = [520.0, 2360.0]
+const BOSS_POS := SIZE * 0.5
 const BASE_RADIUS := 330.0
 
 var tiles := PackedByteArray()
@@ -68,10 +62,10 @@ func _init() -> void:
 	bush_ids.resize(COLS * ROWS)
 	bush_ids.fill(-1)
 	for r in ROWS:
-		var line: String = QUARTER[r if r < 35 else ROWS - 1 - r]
+		var line: String = QUARTER[r if r < ROWS / 2 else ROWS - 1 - r]
 		for c in COLS:
 			var v := GROUND
-			match line[c if c < 20 else COLS - 1 - c]:
+			match line[c if c < COLS / 2 else COLS - 1 - c]:
 				"#": v = WALL
 				"w": v = WATER
 				"b": v = BUSH
@@ -92,15 +86,25 @@ static func spawn_pos(team: int) -> Vector2:
 
 
 static func core_pos(team: int) -> Vector2:
-	return Vector2(SIZE.x * 0.5, side(team, 600))
+	return Vector2(SIZE.x * 0.5, side(team, 580))
 
 
 static func tower_pos(team: int, lane: int, tier: int) -> Vector2:
-	return Vector2(TOWER_X[lane], side(team, 2080 if tier == 0 else 1120))
+	return Vector2(TOWER_X[lane], side(team, 1720 if tier == 0 else 960))
 
 
 static func pad_pos(team: int) -> Vector2:
 	return Vector2(SIZE.x * 0.5 + 210, side(team, 200))
+
+
+## The two supply points: left and right end of the middle line.
+static func point_pos(i: int) -> Vector2:
+	return Vector2(240.0 if i == 0 else SIZE.x - 240.0, SIZE.y * 0.5)
+
+
+## Four robot camps, one in each quarter between the lanes.
+static func camp_pos(i: int) -> Vector2:
+	return Vector2(1200.0 if i % 2 == 0 else SIZE.x - 1200.0, side(i / 2, 1520))
 
 
 ## Direction "towards the enemy" for a team.

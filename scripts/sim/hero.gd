@@ -11,6 +11,13 @@ var gear: Dictionary
 var title := ""
 var bot: Bot = null        # null = human
 
+# levels, see levels.gd
+var level := 1
+var xp := 0.0
+var picks: Array[int] = []  # chosen upgrades: 0 or 1 for every step
+var mods := {}              # factors of these upgrades
+var intel := false          # carries the briefcase
+
 var clip := 0
 var reserve := 0
 var gear_ammo := 0
@@ -67,16 +74,47 @@ var killer_text := ""
 
 
 func equip(c: String, i: Array[String]) -> void:
+	if c != cls:
+		picks.clear()   # another class has other upgrades: choose again
 	cls = c
 	items = i.duplicate()
 	def = Defs.CLASSES[cls]
-	wpn = Defs.ITEMS[items[0]]
-	gear = Defs.ITEMS[items[1]]
 	radius = def.radius
+	tune()
+
+
+## Puts the chosen upgrades into the numbers of the weapon and the gear.
+func tune() -> void:
+	mods = Levels.factors(cls, picks)
+	wpn = Defs.ITEMS[items[0]].duplicate()
+	gear = Defs.ITEMS[items[1]].duplicate()
+	for key: String in mods:
+		var part := key.split(".")
+		if part.size() < 2:
+			continue
+		var item := wpn if part[0] == "wpn" else gear
+		if item.has(part[1]):
+			var was: Variant = item[part[1]]
+			item[part[1]] = roundi(was * mods[key]) if was is int else was * mods[key]
+	grow()
+
+
+## Health for the current level. New health is added at once, lost health stays lost.
+func grow() -> void:
+	var full: float = roundf((def.hp + gear.get("hp", 0.0)) * (1.0 + Levels.HEALTH * (level - 1)) * mods.get("hp", 1.0)) + 15.0 * heads
+	if alive:
+		hp += maxf(0.0, full - max_hp)
+	max_hp = full
+
+
+## Damage and healing for the current level.
+func strength() -> float:
+	return 1.0 + Levels.POWER * (level - 1)
 
 
 func reset_for_spawn() -> void:
-	max_hp = def.hp + gear.get("hp", 0.0)
+	heads = 0
+	grow()
 	hp = max_hp
 	refill()
 	alive = true
@@ -89,7 +127,6 @@ func reset_for_spawn() -> void:
 	sprint = false
 	ringer = false
 	jet = false
-	heads = 0
 	crit_shots = 0
 	attackers.clear()
 	air_t = 0.0; slow_t = 0.0; stun_t = 0.0; burn_t = 0.0; uber_t = 0.0; crit_t = 0.0
@@ -148,7 +185,9 @@ func speed() -> float:
 		s *= 1.2
 	if eat_t > 0.0:
 		s = 0.0
-	return s * (1.0 + 0.06 * heads)
+	if intel:
+		s *= Goals.INTEL_SLOW
+	return s * (1.0 + 0.06 * heads) * float(mods.get("speed", 1.0))
 
 
 ## Is an enemy hero close enough to shoot at? (Bots use this for the Kritzkrieg.)
@@ -169,7 +208,7 @@ func ability_info() -> Array[Dictionary]:
 	match cls:
 		"scout":
 			out.append(_info("RMB", gear.name, cd_alt, gear.cd, bonk_t > 0.0))
-			out.append(_info("SPACE", "Dash", cd_ability, 3.0, dash_t > 0.0))
+			out.append(_info("SPACE", "Dash", cd_ability, 3.0 * float(mods.get("dash", 1.0)), dash_t > 0.0))
 		"soldier":
 			if items[1] == "banner":
 				out.append({"key": "RMB", "label": gear.name, "ready": rage, "active": buff_t > 0.0, "note": ""})

@@ -40,14 +40,27 @@ func _play(match_seed: int) -> void:
 	var second := roundi(1.0 / DT)
 	var falls := []     # minute of every lost tower
 	var standing := 8
+	var reached := []   # minute when the first hero reached each level
+	var goals := {"point": 0, "salvage": 0, "home": 0}
+	var gap := 0        # biggest level difference between the teams (sum of 3 heroes)
 	while w.winner < 0 and w.time < MAX_MINUTES * 60.0:
 		w.step(DT)
 		ticks += 1
 		for e in w.events:
 			if e.t == "notice" and "killed the boss" in e.text:
 				bosses[1 - e.team] += 1
+			elif e.t == "level" and e.level > reached.size() + 1:
+				reached.append(snappedf(w.time / 60.0, 0.1))
+			elif e.t == "point" or e.t == "salvage":
+				goals[e.t] += 1
+			elif e.t == "intel" and e.what == "home":
+				goals.home += 1
 		w.events.clear()
 		if ticks % second == 0:
+			var sum := [0, 0]
+			for h in w.heroes:
+				sum[h.team] += h.level
+			gap = maxi(gap, absi(sum[0] - sum[1]))
 			var up := 0
 			for t in w.towers:
 				if t.alive: up += 1
@@ -71,9 +84,9 @@ func _play(match_seed: int) -> void:
 		if t.alive:
 			towers[t.team] += 1
 	var out := {"seed": match_seed, "winner": w.winner, "secs": roundi(w.time), "boss": bosses, "towers": towers,
-		"kills": w.kills, "falls": falls, "places": places, "ms_per_tick": (Time.get_ticks_msec() - started) / float(ticks), "heroes": []}
+		"kills": w.kills, "reached": reached, "goals": goals, "gap": gap, "falls": falls, "places": places, "ms_per_tick": (Time.get_ticks_msec() - started) / float(ticks), "heroes": []}
 	for h in w.heroes:
-		out.heroes.append({"team": h.team, "cls": h.cls, "items": h.items, "k": h.kills, "d": h.deaths, "a": h.assists,
+		out.heroes.append({"team": h.team, "cls": h.cls, "level": h.level, "items": h.items, "k": h.kills, "d": h.deaths, "a": h.assists,
 			"dmg": roundi(h.damage_done), "heal": roundi(h.healing_done), "dry": dry.get(h.id, 0),
 			"home": walking.get(h.id, 0), "stuck": stuck.get(h.id, 0)})
 	print(JSON.stringify(out))

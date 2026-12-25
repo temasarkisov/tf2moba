@@ -11,7 +11,8 @@ shader_type canvas_item;
 uniform sampler2D noise : repeat_enable, filter_linear_mipmap;
 uniform sampler2D mask : repeat_disable, filter_linear;   // r shadow, g water, b near a wall
 uniform float red_bottom = 1.0;
-const vec2 SIZE = vec2(3200.0, 5600.0);
+uniform vec2 size;
+uniform vec2 lanes;   // x of both lanes
 varying vec2 w;
 
 void vertex() { w = VERTEX; }
@@ -24,7 +25,7 @@ void fragment() {
 	float mid = texture(noise, w / 420.0 + 0.2).r;
 	float fine = texture(noise, w / 130.0).r;
 	float grit = texture(noise, w / 47.0).r;
-	float lane = min(abs(w.x - 800.0), abs(w.x - 2400.0));
+	float lane = min(abs(w.x - lanes.x), abs(w.x - lanes.y));
 	float road = 1.0 - smoothstep(205.0, 262.0, lane + (mid - 0.5) * 90.0);
 
 	// RED side: dry earth, with wheel tracks on the lanes
@@ -50,11 +51,11 @@ void fragment() {
 	slab *= 0.88 + 0.24 * fine;
 	slab *= 0.92 + 0.16 * grit;
 
-	float to_red = (w.y - 2800.0) * (red_bottom * 2.0 - 1.0);
+	float to_red = (w.y - size.y * 0.5) * (red_bottom * 2.0 - 1.0);
 	float red = smoothstep(-34.0, 34.0, to_red + (mid - 0.5) * 260.0 + (fine - 0.5) * 70.0);
 	vec3 col = mix(slab, dirt, red);
 
-	vec3 m = texture(mask, w / SIZE).rgb;
+	vec3 m = texture(mask, w / size).rgb;
 	col *= 1.0 - 0.34 * m.b;
 	// water in a channel with a stone edge
 	float bank = smoothstep(0.10, 0.24, m.g);
@@ -71,7 +72,7 @@ void fragment() {
 	col = mix(col, col * vec3(0.40, 0.42, 0.52), m.r);
 
 	// outside of the map
-	vec2 out_by = max(max(-w, w - SIZE), vec2(0.0));
+	vec2 out_by = max(max(-w, w - size), vec2(0.0));
 	col *= mix(1.0, 0.25, smoothstep(0.0, 90.0, max(out_by.x, out_by.y)));
 	COLOR = vec4(col, 1.0);
 }
@@ -121,6 +122,8 @@ static func ground_material(arena: Arena, red_at_bottom: bool) -> ShaderMaterial
 	if _mask == null:
 		_mask = _make_mask(arena)
 	m.set_shader_parameter("mask", _mask)
+	m.set_shader_parameter("size", Arena.SIZE)
+	m.set_shader_parameter("lanes", Vector2(Arena.LANE_X[0], Arena.LANE_X[1]))
 	m.set_shader_parameter("red_bottom", 1.0 if red_at_bottom else 0.0)
 	return m
 

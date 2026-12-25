@@ -29,8 +29,11 @@ var camera := Camera2D.new()
 var shake := 0.0
 var watching: Hero = null
 var _nodes := {}            # unit id -> Layer
-var _walk := {}             # unit id -> walk phase
+var _rigs := {}             # unit id -> Rig, how the body moves
+var _units := {}            # unit id -> Unit, also right after its death
 var _spin := {}
+var _gone := {}             # unit id -> seconds since it was last seen
+var _bodies: Array[Dictionary] = []  # fallen heroes and broken robots
 var _bush_nodes: Array[Layer] = []
 var _floor_fx: Layer
 var _shots: Layer
@@ -52,13 +55,14 @@ func setup(w: World, player: Hero, sounds: Sfx) -> void:
 	watching = me
 	_layer(_draw_ground, 0)
 	_layer(_draw_paint, 0)
+	_layer(_draw_camp_floors, 0)
 	_floor_fx = _layer(_draw_floor_fx, 1)
 	# walls are cut into parts, so the engine can skip the parts outside the screen
 	var grit := Ground.material(Ground.GRIT_CODE)
 	_layer(_draw_edge, 4).material = grit
 	for r in range(0, Arena.ROWS, 7):
 		for c in range(0, Arena.COLS, 10):
-			_layer(_draw_walls.bind(Rect2i(c, r, 10, 7)), 4).material = grit
+			_layer(_draw_walls.bind(Rect2i(c, r, 10, 7).intersection(Rect2i(0, 0, Arena.COLS, Arena.ROWS))), 4).material = grit
 	_layer(_draw_roof_things, 4).material = grit
 	_shots = _layer(_draw_shots, 6)
 	for id in w.arena.bush_count:
@@ -94,6 +98,11 @@ func vp(p: Vector2) -> Vector2:
 	return p if team == 0 else Arena.SIZE - p
 
 
+## The same for a direction or speed.
+func vv(v: Vector2) -> Vector2:
+	return v if team == 0 else -v
+
+
 func va(a: float) -> float:
 	return a if team == 0 else a + PI
 
@@ -119,6 +128,7 @@ func _process(dt: float) -> void:
 	aim_world = vp(mouse_view())
 	_move_camera(dt)
 	_sync_units(dt)
+	_step_bodies(dt)
 	_step_fx(dt)
 	for i in _bush_nodes.size():
 		var inside := me.alive and me.bush == i
@@ -161,6 +171,8 @@ func _sync_units(dt: float) -> void:
 		if n == null:
 			n = _layer(_draw_unit.bind(u), 3)
 			_nodes[u.id] = n
+			_units[u.id] = u
+			_rigs[u.id] = _new_rig(u)
 		n.position = smooth(u)
 		n.z_index = 5 if u.air_t > 0.0 else 3
 		n.modulate.a = 1.0
@@ -168,39 +180,133 @@ func _sync_units(dt: float) -> void:
 			n.modulate.a = 0.75
 		if u is Hero:
 			if u.cloak_t > 0.0: n.modulate.a = 0.35
-			if u.air_t <= 0.0: _walk[u.id] = _walk.get(u.id, 0.0) + u.vel.length() * dt * 0.055
 			_spin[u.id] = _spin.get(u.id, 0.0) + u.spin * dt * 26.0
-		elif u.kind == Unit.Kind.MINION:
-			_walk[u.id] = _walk.get(u.id, 0.0) + u.vel.length() * dt * 0.07
 		n.visible = screen.has_point(n.position)
 		if n.visible:
+			if not frozen:
+				_move_rig(_rigs[u.id], u, n.position, dt)
 			n.queue_redraw()
+		else:
+			_rigs[u.id].forget()
 	for id: int in _nodes.keys():
-		if not alive.has(id):
+		if alive.has(id):
+			_gone.erase(id)
+			continue
+		# keep it for a moment: the message about its death may come later
+		_nodes[id].visible = false
+		_rigs[id].forget()
+		_gone[id] = _gone.get(id, 0.0) + dt
+		if _gone[id] > 0.4:
 			_nodes[id].queue_free()
-			_nodes.erase(id)
+			for d: Dictionary in [_nodes, _rigs, _units, _gone]:
+				d.erase(id)
+
+
+func _new_rig(u: Unit) -> Rig:
+	var r := Rig.new(u.id)
+	r.health = u.hp_frac()
+	match u.kind:
+		Unit.Kind.HERO: r.step_rate *= 0.95
+		Unit.Kind.MINION:
+			r.heavy = u.sub in ["giant", "brute"]
+			r.step_rate *= 0.85 if r.heavy else 1.2
+		Unit.Kind.BOSS:
+			r.heavy = true
+			r.step_rate = 0.06
+	return r
+
+
+func _move_rig(r: Rig, u: Unit, at: Vector2, dt: float) -> void:
+	r.step(dt, at, va(u.aim), u.air_t > 0.0)
+	r.health = maxf(u.hp_frac(), move_toward(r.health, u.hp_frac(), dt * 0.5))
+	if u is Hero:
+		var w: Dictionary = u.wpn
+		var loads: bool = w.reserve > 0 and u.clip < w.clip and u.reserve > 0 and u.fire_t <= 0.0 and u.reload_t > 0.0 and u.eat_t <= 0.0 and u.air_t <= 0.0
+		r.reload = lerpf(r.reload, 1.0 if loads else 0.0, 1.0 - exp(-10.0 * dt))
+		var out: float = sin(PI * clampf(1.0 - u.reload_t / w.reload, 0.0, 1.0)) if loads else 0.0
+		r.hand = lerpf(r.hand, out, 1.0 - exp(-22.0 * dt))
+	# dust under the feet
+	if r.stepped and (r.heavy or (u is Hero and r.speed > 210.0 and u.cloak_t <= 0.0)):
+		var red := _side_team(at.y) == 0
+		var side := Vector2.from_angle(va(u.aim) + r.legs + PI * 0.5) * (u.radius * 0.45 * signf(cos(r.walk)))
+		_bit(at + side, Vector2(randf_range(-12, 12), randf_range(-12, 12)), 0.45, 9.0 if r.heavy else 5.0, Color(Color("b59a76") if red else Color("a9adab"), 0.30), 20.0)
+
+
+# --- fallen heroes and broken robots ----------------------------------------
+
+func _add_body(data: Dictionary) -> void:
+	data.t = 0.0
+	data.node = _layer(_draw_body.bind(data), 2)
+	_bodies.append(data)
+	if _bodies.size() > 26:
+		_bodies[0].node.queue_free()
+		_bodies.pop_front()
+
+
+## Bodies slide, stop, stay for some seconds and fade. They are drawn again only while they move.
+func _step_bodies(dt: float) -> void:
+	if frozen:
+		return
+	for b in _bodies:
+		var moves: bool = b.t < 1.0
+		b.t += dt
+		if moves:
+			for p: Dictionary in b.parts:
+				p.p += p.v * dt
+				p.v *= exp(-4.5 * dt)
+				p.a += p.w * dt
+				p.w *= exp(-4.0 * dt)
+			if b.has("rig"):
+				var r: Rig = b.rig
+				r.gait *= exp(-7.0 * dt)
+				r.lean *= exp(-7.0 * dt)
+				r.drag *= exp(-3.0 * dt)
+				r.kick = 0.0
+				r.squash = 0.0
+				r.twist *= exp(-5.0 * dt)
+				r.air = 0.0
+			b.node.queue_redraw()
+		b.node.modulate.a = clampf((b.life - b.t) / 1.2, 0.0, 1.0)
+		if b.t >= b.life:
+			b.node.queue_free()
+	_bodies = _bodies.filter(func(b: Dictionary) -> bool: return b.t < b.life)
+
+
+func _draw_body(ci: Layer, b: Dictionary) -> void:
+	if b.has("rig"):
+		var p: Dictionary = b.parts[0]
+		var fall := ease(clampf(b.t / 0.38, 0.0, 1.0), 2.0)
+		Art.glow(ci, p.p + Vector2(4, 6), 46, 40, Color(0, 0, 0, 0.55))
+		Art.hero(ci, p.p, p.a, b.size * (1.0 + 0.05 * sin(PI * fall)), {"cls": b.cls, "items": b.items, "team": b.team, "rig": b.rig, "dead": maxf(fall, 0.01)})
+		return
+	for p: Dictionary in b.parts:
+		var up: float = maxf(0.0, sin(PI * minf(b.t / 0.42, 1.0))) * float(p.jump)
+		Art.glow(ci, p.p + Vector2(3, 5), 15 * b.size, 13 * b.size, Color(0, 0, 0, 0.45))
+		var s: float = b.size * (1.0 + 0.3 * up)
+		Art.scrap(ci, Transform2D(p.a, Vector2(s, s), 0.0, p.p - Vector2(0, 26.0 * up)), p.id, b.team)
 
 
 func _draw_unit(ci: Layer, u: Unit) -> void:
 	if not (u.is_structure() or u.is_building()):
 		var r := u.radius
 		Art.glow(ci, Vector2(r * 0.3, r * 0.42), r * 1.55, r * 1.4, Color(0, 0, 0, 0.62))
+	var rig: Rig = _rigs[u.id]
 	match u.kind:
 		Unit.Kind.HERO:
-			_draw_hero(ci, u)
+			_draw_hero(ci, u, rig)
 		Unit.Kind.MINION:
-			Art.robot(ci, Vector2.ZERO, va(u.aim), u, _walk.get(u.id, 0.0))
+			Art.robot(ci, Vector2.ZERO, va(u.aim), u, rig)
 		Unit.Kind.BOSS:
-			Art.boss(ci, Vector2.ZERO, va(u.aim), u, time)
+			Art.boss(ci, Vector2.ZERO, va(u.aim), u, rig, 1.0 - u.windup / 0.9 if u.windup > 0.0 else 0.0)
 		Unit.Kind.TOWER:
-			Art.tower(ci, Vector2.ZERO, va(u.aim), u, world.structure_open(u), time)
+			Art.tower(ci, Vector2.ZERO, va(u.aim), u, world.structure_open(u), rig)
 		Unit.Kind.CORE:
 			Art.core(ci, Vector2.ZERO, u, world.structure_open(u), time)
 		_:
-			Art.building(ci, Vector2.ZERO, va(u.aim), u, time)
+			Art.building(ci, Vector2.ZERO, va(u.aim), u, time, rig)
 
 
-func _draw_hero(ci: Layer, h: Hero) -> void:
+func _draw_hero(ci: Layer, h: Hero, rig: Rig) -> void:
 	var up := 0.0
 	if h.air_t > 0.0:
 		up = sin(PI * (1.0 - h.air_t / h.air_total))
@@ -220,8 +326,12 @@ func _draw_hero(ci: Layer, h: Hero) -> void:
 		Art.glow(ci, at, h.radius * 2.2, h.radius * 2.2, Color(Art.GOLD, 0.55 + 0.12 * sin(time * 9.0)))
 	Art.hero(ci, at, va(h.aim), size, {
 		"cls": h.disguise if fake else h.cls, "items": h.disguise_items if fake else h.items, "team": look_team,
-		"flash": h.hit_flash, "walk": _walk.get(h.id, 0.0), "spin_angle": _spin.get(h.id, 0.0),
+		"flash": h.hit_flash, "rig": rig, "spin_angle": _spin.get(h.id, 0.0),
 		"swing": h.swing_t / 0.2, "charge": h.charge, "crit": h.crit_shots > 0 or h.shield_crit_t > 0.0 or h.crit_t > 0.0})
+	if h.intel:   # the briefcase is on the back
+		Art.glow(ci, at, 74, 74, Color(Art.GOLD, 0.30 + 0.10 * sin(time * 5.0)))
+		var back := va(h.aim) + PI
+		Art.intel(ci, at + Vector2.from_angle(back) * 13.0 * size + rig.drag * 0.5, back + PI * 0.5 + rig.sway() * 0.10, 0.92 * size)
 	if h.jar_t > 0.0:
 		Art.glow(ci, at, h.radius * 1.6, h.radius * 1.6, Color(0.82, 0.7, 0.2, 0.6))
 	if h.milk_t > 0.0:
@@ -252,13 +362,15 @@ func _draw_paint(ci: Layer) -> void:
 	ci.material = Ground.material(Ground.PAINT_CODE)
 	var half := Arena.SIZE.y * 0.5
 	for x in Arena.LANE_X:
-		for y in range(1000, 5000, 800):
+		for k: float in [-1.5, -0.5, 0.5, 1.5]:
+			var y := half + k * 800.0
 			var col := Color(Art.TEAM_LIGHT[_side_team(y)], 0.30)
 			for i in 2:
 				var a := Vector2(x, y + i * 26)
 				ci.draw_polyline(PackedVector2Array([a + Vector2(-30, 16), a + Vector2(0, -8), a + Vector2(30, 16)]), col, 8.0)
-	for i in 40:
-		if absf(i * 80 + 40 - Arena.BOSS_POS.x) > 330.0:
+	for i in Arena.COLS:
+		var from_end := minf(i * 80 + 40, Arena.SIZE.x - i * 80 - 40)
+		if absf(i * 80 + 40 - Arena.BOSS_POS.x) > 330.0 and absf(from_end - Arena.point_pos(0).x) > Goals.POINT_RADIUS + 20.0:
 			ci.draw_rect(Rect2(i * 80 + 12, half - 2.5, 56, 5), Color(Art.CREAM, 0.5))
 	# boss circle: dark floor with a striped warning edge
 	Art.flat(ci, Arena.BOSS_POS, 322, 322, Color(0.12, 0.11, 0.14, 0.40))
@@ -272,6 +384,12 @@ func _draw_paint(ci: Layer) -> void:
 		Art.flat(ci, s, Arena.BASE_RADIUS, Arena.BASE_RADIUS, Color(Art.TEAM_DARK[t], 0.5))
 		Art.ring(ci, s, Arena.BASE_RADIUS, Color(Art.TEAM_LIGHT[t], 0.6), 5.0)
 		Art.ring(ci, s, Arena.BASE_RADIUS - 14, Color(Art.TEAM_LIGHT[t], 0.4), 1.6)
+
+
+func _draw_camp_floors(ci: Layer) -> void:
+	for i in 4:
+		var p := vp(Arena.camp_pos(i))
+		Art.camp_floor(ci, p, 1.0 if p.x < Arena.SIZE.x * 0.5 else -1.0)
 
 
 ## Ammo and health cabinets in the bases.
@@ -431,6 +549,7 @@ func _draw_bush(ci: Layer, id: int) -> void:
 func _draw_floor_fx(ci: Layer) -> void:
 	for s in _scorch:
 		Art.glow(ci, s.p, s.r, s.r, Color(0.05, 0.04, 0.04, 0.6 * minf(1.0, s.t / 4.0)))
+	_draw_goals(ci)
 	for t in 2:
 		var ready := false
 		for h in world.heroes:
@@ -456,6 +575,32 @@ func _draw_floor_fx(ci: Layer) -> void:
 		if p.stuck:
 			_draw_sticky(ci, vp(p.pos), p)
 	_draw_aim(ci)
+
+
+## Supply points, camps that wait for new robots, the briefcase.
+func _draw_goals(ci: Layer) -> void:
+	var g := world.goals
+	for p in g.points:
+		Art.supply(ci, vp(p.pos), p.owner, p.taker, p.part, p.fight, Goals.POINT_RADIUS, time)
+	for c in g.camps:
+		if c.guards.is_empty():   # a clock that fills until the robots come back
+			var at := vp(c.pos)
+			var part := 1.0 - clampf(c.wait / Goals.CAMP_AGAIN, 0.0, 1.0)
+			Art.ring(ci, at, 34, Color(0, 0, 0, 0.35), 7.0)
+			ci.draw_arc(at, 34, -PI * 0.5, -PI * 0.5 + TAU * part, 40, Color("c98f45"), 5.0, true)
+	if g.intel == Goals.Intel.LYING:
+		var at := vp(g.intel_pos)
+		var pulse := fmod(time * 0.7, 1.0)
+		Art.glow(ci, at, 110, 110, Color(Art.GOLD, 0.42 + 0.10 * sin(time * 4.0)))
+		Art.ring(ci, at, 30 + 60 * pulse, Color(Art.GOLD, 0.7 * (1.0 - pulse)), 2.5)
+		Art.glow(ci, at + Vector2(6, 12), 34, 26, Color(0, 0, 0, 0.6))
+		Art.intel(ci, at + Vector2(0, -5.0 - 3.0 * sin(time * 2.6)), sin(time * 1.3) * 0.08, 1.45)
+		if g.intel_pos != Arena.BOSS_POS:   # time until it goes back to the middle
+			ci.draw_arc(at, 38, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - g.intel_t / Goals.INTEL_HOME), 40, Art.CREAM, 3.0, true)
+	if me.intel:   # the way home
+		var home := vp(Arena.spawn_pos(team))
+		var k := fmod(time * 0.8, 1.0)
+		Art.ring(ci, home, Arena.BASE_RADIUS * (1.0 - 0.5 * k), Color(Art.GOLD, 0.8 * k), 5.0)
 
 
 func _draw_sticky(ci: Layer, at: Vector2, p: Proj) -> void:
@@ -621,6 +766,8 @@ func consume(events: Array[Dictionary]) -> void:
 				_mark("tracer", 0.35 if e.big else 0.09, {"a": vp(e.a), "b": vp(e.b), "c": Art.TEAM_LIGHT[e.team], "w": 5.0 if e.big else 2.4})
 			"boom":
 				_mark("ring", 0.25, {"p": at, "r": e.r, "c": Color("e8c898")})
+				if e.team == World.NEUTRAL and world.boss != null and _rigs.has(world.boss.id):
+					_rigs[world.boss.id].thump(-3.2)      # the boss stamps
 				_explode(at, clampf(e.r / 130.0, 0.6, 1.6))
 				sfx.play("boom", far, 1.15 if e.r < 100 else 0.95)
 				if far < 700.0:
@@ -629,6 +776,11 @@ func consume(events: Array[Dictionary]) -> void:
 				_on_hit(e, at, far)
 			"death":
 				_on_death(e, at, far)
+			"kill":
+				if e.victim_id == -1:      # Dead Ringer: the Spy lives, but a body falls
+					for h in world.heroes:
+						if h.title == e.victim and h.team == e.victim_team:
+							_fall(h, vv(h.vel * 0.6), Rig.new())
 			"swing":
 				_mark("arc", 0.16, {"p": at, "a": va(e.angle), "r": e.range, "w": e.arc, "c": Art.CREAM})
 				sfx.play("swing", far)
@@ -668,13 +820,40 @@ func consume(events: Array[Dictionary]) -> void:
 				_burst(at, 10, 200.0, 0.35, 11.0, Color(0.7, 0.62, 0.5, 0.5), 20.0)
 			"build":
 				sfx.play("build", far)
+			"strike":
+				_on_strike(e, at, far)
+			"level":
+				_on_level(e, at, far)
+			"upgrade":
+				if e.id == me.id:
+					say(at, e.name, Art.GOLD, 24, 1.4)
+					sfx.play("pick")
+			"salvage":
+				if e.id == me.id:
+					say(at, "+SUPPLIES", Art.GOLD, 22, 1.1)
+				_burst(at, 8, 160.0, 0.5, 5.0, Color(Art.GOLD, 0.7), 0.0, HOT)
+				sfx.play("ammo", far, 0.8)
+			"point":
+				_mark("ring", 0.7, {"p": at, "r": Goals.POINT_RADIUS * 2.0, "c": Art.TEAM_LIGHT[e.team]})
+				_burst(at, 20, 260.0, 0.7, 6.0, Art.TEAM_LIGHT[e.team], 0.0, HOT)
+				sfx.play("build", far, 0.7)
+			"intel":
+				_mark("ring", 0.6, {"p": at, "r": 130.0, "c": Art.GOLD})
+				sfx.play("pick", 0.0, 1.0 if e.what != "lost" else 0.6)
 			"teleport":
 				_burst(at, 22, 220.0, 0.6, 9.0, Art.TEAM_LIGHT[team], 0.0, HOT)
 				sfx.play("warp", far)
 
 
+## Hard kick for a rocket, a small one for every bullet of a minigun.
+const RECOIL := {"rocket": 330.0, "rifle": 380.0, "pellets": 300.0, "sticky": 230.0, "tower": 330.0, "bullet": 230.0,
+	"bolt": 170.0, "bow": 90.0, "minigun": 75.0, "sentry": 110.0, "syringe": 80.0, "flame": 22.0, "throw": -160.0}
+
+
 func _on_shot(e: Dictionary, at: Vector2, far: float) -> void:
 	var kind: String = e.kind
+	if _rigs.has(e.id):
+		_rigs[e.id].recoil(RECOIL.get(kind, 180.0))
 	if kind not in ["flame", "throw", "bow", "bolt"]:
 		_bit(at, Vector2.ZERO, 0.07, 26 if kind != "sentry" else 16, Color(1.0, 0.78, 0.45), 0.0, HOT)
 		_bit(at, Vector2(randf_range(-20, 20), -25), 0.4, 8, Color(0.7, 0.7, 0.68, 0.22), 26.0)
@@ -689,7 +868,41 @@ func _on_shot(e: Dictionary, at: Vector2, far: float) -> void:
 		shake = maxf(shake, 3.0)
 
 
+## A robot hits or shoots.
+func _on_strike(e: Dictionary, at: Vector2, far: float) -> void:
+	var u: Unit = _units.get(e.id)
+	if u == null:
+		return
+	var r: Rig = _rigs[e.id]
+	if u.sub in ["ranged", "guard"]:
+		r.recoil(260.0)
+		_bit(at + Vector2.from_angle(va(u.aim)) * (u.radius + 14.0), Vector2.ZERO, 0.07, 16, Color(1.0, 0.78, 0.45), 0.0, HOT)
+	else:
+		r.strike = 1.0
+		sfx.play("clank", far, 0.6 if r.heavy else 1.0)
+
+
+func _on_level(e: Dictionary, at: Vector2, far: float) -> void:
+	var h: Unit = _units.get(e.id)
+	if h == null or not can_see(h):
+		return
+	_mark("ring", 0.6, {"p": at, "r": 95.0, "c": Art.GOLD})
+	for i in 14:
+		var d := Vector2.from_angle(TAU * i / 14.0)
+		_bit(at + d * 26.0, d * 60.0 + Vector2(0, -110), 0.7, 5.0, Color(Art.GOLD, 0.9), 0.0, HOT)
+	if e.id == me.id:
+		_texts = _texts.filter(func(x: Dictionary) -> bool: return not x.s.begins_with("LEVEL"))
+		say(at + Vector2(0, -34), "LEVEL %d" % e.level, Art.GOLD, 32, 1.5)
+		sfx.play("level")
+	else:
+		sfx.play("level", far + 500.0, 0.8)
+
+
 func _on_hit(e: Dictionary, at: Vector2, far: float) -> void:
+	if _rigs.has(e.id) and e.amt >= 2.0:   # the body gives way to the hit
+		var from: Unit = _units.get(e.src)
+		var dir := (at - smooth(from)).normalized() if from != null else Vector2.from_angle(randf() * TAU)
+		_rigs[e.id].shove(dir * clampf(e.amt * 5.0, 25.0, 210.0))
 	if e.src == me.id and e.amt >= 0.5:
 		# quick hits on one target add up to one number
 		var open: Dictionary = _numbers.get(e.id, {})
@@ -714,6 +927,19 @@ func _on_hit(e: Dictionary, at: Vector2, far: float) -> void:
 
 func _on_death(e: Dictionary, at: Vector2, far: float) -> void:
 	var c := Art.TEAM[e.team]
+	var u: Unit = _units.get(e.id)
+	if u != null and far < 1500.0:
+		var slide := vv(u.knock * 0.4 + u.vel * 0.6).limit_length(460.0)
+		if u is Hero:
+			_fall(u, slide, _rigs[e.id])
+		elif u.kind == Unit.Kind.MINION:
+			var parts: Array[Dictionary] = []
+			var size := u.radius / 19.0
+			for i in 5:
+				var out := Vector2.from_angle(va(u.aim) + [0.0, 0.1, 1.5, -1.5, PI][i] + randf_range(-0.5, 0.5))
+				parts.append({"id": i, "p": smooth(u) + out * 9.0 * size, "v": out * randf_range(110, 250) * (0.35 if i == 0 else 1.0) * sqrt(size) + slide * 0.7,
+					"a": va(u.aim) + randf_range(-0.4, 0.4), "w": randf_range(-9.0, 9.0) * (0.25 if i == 0 else 1.0), "jump": 0.2 if i == 0 else randf_range(0.7, 1.3)})
+			_add_body({"parts": parts, "life": 3.4, "team": u.team, "size": size})
 	match e.kind:
 		Unit.Kind.HERO:
 			_burst(at, 16, 300.0, 0.8, 4.0, c, 0.0, CHIP)
@@ -730,6 +956,11 @@ func _on_death(e: Dictionary, at: Vector2, far: float) -> void:
 			sfx.play("boom", far, 0.7)
 			if far < 1300.0:
 				shake = maxf(shake, 16.0)
+
+
+func _fall(h: Hero, slide: Vector2, r: Rig) -> void:
+	_add_body({"parts": [{"p": smooth(h), "v": slide, "a": va(h.aim), "w": randf_range(-2.2, 2.2)}], "life": 5.0,
+		"cls": h.cls, "items": h.items.duplicate(), "team": h.team, "rig": r, "size": h.radius / 26.0 * 1.08})
 
 
 func _step_fx(dt: float) -> void:
@@ -811,9 +1042,11 @@ func _draw_fx(ci: Layer) -> void:
 # --- health bars and names --------------------------------------------------
 
 ## ticks: a thin mark after every 50 health, so the player can read how strong a hero is.
-func _bar(ci: Layer, c: Vector2, w: float, h: float, part: float, col: Color, extra := 0.0, ticks := 0.0) -> void:
+func _bar(ci: Layer, c: Vector2, w: float, h: float, part: float, col: Color, extra := 0.0, ticks := 0.0, trail := 0.0) -> void:
 	ci.draw_rect(Rect2(c.x - w * 0.5 - 1.5, c.y - 1.5, w + 3, h + 3), Color(0.06, 0.06, 0.07, 0.85))
 	var full := w * clampf(part, 0, 1)
+	if trail > part:   # the health that was just lost
+		ci.draw_rect(Rect2(c.x - w * 0.5, c.y, w * clampf(trail, 0, 1), h), Color(0.95, 0.88, 0.74, 0.85))
 	ci.draw_rect(Rect2(c.x - w * 0.5, c.y, full, h), col)
 	ci.draw_rect(Rect2(c.x - w * 0.5, c.y + h * 0.6, full, h * 0.4), Color(0, 0, 0, 0.18))
 	if extra > 0.0:
@@ -827,26 +1060,29 @@ func _bar(ci: Layer, c: Vector2, w: float, h: float, part: float, col: Color, ex
 
 func _draw_bars(ci: Layer) -> void:
 	for u in world.units:
-		if not u.alive or not can_see(u) or u is Hero:
+		var n: Layer = _nodes.get(u.id)
+		if not u.alive or u is Hero or n == null or not n.visible:
 			continue
 		var p := smooth(u)
+		var trail: float = _rigs[u.id].health
 		var col := FRIEND if u.team == team else Art.DANGER
 		match u.kind:
 			Unit.Kind.MINION:
 				if u.hp < u.max_hp:
-					_bar(ci, p + Vector2(0, -u.radius - 14), u.radius * 1.8, 3, u.hp_frac(), col)
+					_bar(ci, p + Vector2(0, -u.radius - 14), u.radius * 1.8, 3, u.hp_frac(), col, 0.0, 0.0, trail)
 			Unit.Kind.TOWER:
-				_bar(ci, p + Vector2(0, -88), 104, 6, u.hp_frac(), col)
+				_bar(ci, p + Vector2(0, -88), 104, 6, u.hp_frac(), col, 0.0, 0.0, trail)
 			Unit.Kind.CORE:
-				_bar(ci, p + Vector2(0, -132), 180, 8, u.hp_frac(), col)
+				_bar(ci, p + Vector2(0, -132), 180, 8, u.hp_frac(), col, 0.0, 0.0, trail)
 			Unit.Kind.BOSS:
-				_bar(ci, p + Vector2(0, -104), 180, 7, u.hp_frac(), Art.TEAM_LIGHT[2])
+				_bar(ci, p + Vector2(0, -104), 180, 7, u.hp_frac(), Art.TEAM_LIGHT[2], 0.0, 0.0, trail)
 				Art.label(ci, p + Vector2(0, -120), "Boss", 17, Art.CREAM, 1, 4)
 			_:
 				if u.build_t <= 0.0:
-					_bar(ci, p + Vector2(0, -46), 44, 4, u.hp_frac(), col)
+					_bar(ci, p + Vector2(0, -46), 44, 4, u.hp_frac(), col, 0.0, 0.0, trail)
 	for h in world.heroes:
-		if not h.alive or not can_see(h):
+		var n: Layer = _nodes.get(h.id)
+		if not h.alive or n == null or not n.visible:
 			continue
 		var p := smooth(h)
 		if h.air_t > 0.0:
@@ -859,7 +1095,10 @@ func _draw_bars(ci: Layer) -> void:
 			shown = "" if h.disguise == "" else "Disguised: " + Defs.CLASSES[h.disguise].name
 		if shown != "":
 			Art.label(ci, top + Vector2(0, -11), shown, 14, Art.CREAM if ours else Color("f0a595"), 1, 4)
-		_bar(ci, top, 72, 6, h.hp_frac(), col, h.hp_frac() - 1.0, h.max_hp)
+		_bar(ci, top, 72, 6, h.hp_frac(), col, h.hp_frac() - 1.0, h.max_hp, _rigs[h.id].health)
+		var badge := Rect2(top.x - 55, top.y - 4.5, 16, 15)
+		ci.draw_rect(badge, Color(0.06, 0.06, 0.07, 0.85))
+		Art.text(ci, badge.get_center(), str(h.level), 14, Art.CREAM if ours else Color("f0a595"), 1)
 		if h == me and h.uses_ammo():
 			_draw_clip(ci, top + Vector2(0, 10), h)
 		if h.cls == "medic" and ours and h.team == team:

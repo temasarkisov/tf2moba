@@ -8,8 +8,8 @@ const TEAM_NAMES: Array[String] = ["RED", "BLU"]
 
 const WAVE_EVERY := 22.0
 const OVERTIME := 360.0         # from now on every wave has a giant
+const CRUMBLE := 600.0          # from now on towers and cores get weaker, so every match ends
 const BOSS_FIRST := 90.0
-const BOSS_AGAIN := 150.0
 const BOSS_LEASH := 620.0
 const TOWER_RANGE := 500.0
 const HEAL_RANGE := 400.0
@@ -23,8 +23,10 @@ var projs: Array[Proj] = []
 var foes: Array = [[], [], []]   # living enemies of team 0, 1 and of the boss
 var cores: Array[Unit] = []
 var towers: Array[Unit] = []
+var goals := Goals.new(self)     # supply points, robot camps, briefcase
 var boss: Unit = null
-var boss_timer := BOSS_FIRST
+var boss_timer := BOSS_FIRST     # until the next thing in the middle
+var next_is_boss := true         # boss and briefcase take turns
 var wave_timer := 6.0
 var wave := 0
 var giants: Array[int] = [0, 0]
@@ -86,6 +88,7 @@ func dispose() -> void:
 	for p in projs:
 		p.owner = null
 		p.home_on = null
+	goals.dispose()
 	units.clear()
 	projs.clear()
 	foes = [[], [], []]
@@ -148,6 +151,8 @@ func step(dt: float, cmds: Dictionary = {}) -> void:
 	time += dt
 	_step_waves(dt)
 	_step_boss_timer(dt)
+	goals.step(dt)
+	Levels.step(self, dt)
 	_refresh_lists()
 	# Change the order every tick, so no team always strikes first.
 	flip = not flip
@@ -168,7 +173,9 @@ func step(dt: float, cmds: Dictionary = {}) -> void:
 		u.tick_status(dt)
 		_step_burn(u, dt)
 		match u.kind:
-			Unit.Kind.MINION: _step_minion(u, dt)
+			Unit.Kind.MINION:
+				if u.team == NEUTRAL: goals.step_guard(u, dt)
+				else: _step_minion(u, dt)
 			Unit.Kind.TOWER: _step_tower(u, dt)
 			Unit.Kind.CORE: _step_core(u, dt)
 			Unit.Kind.BOSS: _step_boss(u, dt)
@@ -274,6 +281,11 @@ func damage(t: Unit, amt: float, src: Unit, weapon: String, crit := false) -> fl
 			return 0.0
 		if t.cover == 0:  # no enemy robots close: the armor is up
 			amt *= 0.35
+		if src != null and goals.has_plans(src.team):
+			amt *= Goals.PLANS_POWER
+		amt *= 1.0 + maxf(0.0, time - CRUMBLE) / 200.0
+	elif by != null:
+		amt *= by.strength()
 	if src != null and src.crit_t > 0.0:
 		crit = true
 	if crit:
@@ -286,6 +298,7 @@ func damage(t: Unit, amt: float, src: Unit, weapon: String, crit := false) -> fl
 			amt *= 0.75
 		if th.sprint:
 			amt *= 1.2
+		amt *= float(th.mods.get("hurt", 1.0))
 		if th.ringer and src != null and src != t:
 			th.ringer = false
 			th.cloak_t = 4.0
@@ -306,6 +319,8 @@ func damage(t: Unit, amt: float, src: Unit, weapon: String, crit := false) -> fl
 			by.rage = minf(1.0, by.rage + amt / by.gear.need)
 		if t.milk_t > 0.0:
 			heal(by, amt * 0.4, null)
+		if t is Hero and by.mods.has("leech"):
+			heal(by, amt * float(by.mods.leech), null)
 	event("hit", {"pos": t.pos, "amt": amt, "crit": crit, "src": by.id if by else -1, "id": t.id, "team": t.team})
 	if t.hp <= 0.001:
 		_die(t, src, weapon)
@@ -329,7 +344,9 @@ func _unit_name(u: Unit) -> String:
 	if u == null:
 		return "Fire"
 	match u.kind:
-		Unit.Kind.MINION: return "Giant Robot" if u.sub == "giant" else "Robot"
+		Unit.Kind.MINION:
+			if u.team == NEUTRAL: return "Camp Robot"
+			return "Giant Robot" if u.sub == "giant" else "Robot"
 		Unit.Kind.TOWER: return "Tower"
 		Unit.Kind.BOSS: return "Boss"
 		Unit.Kind.SENTRY: return "Sentry"
@@ -353,7 +370,7 @@ func _die(t: Unit, src: Unit, weapon: String) -> void:
 			event("win", {"team": winner})
 		Unit.Kind.BOSS:
 			boss = null
-			boss_timer = BOSS_AGAIN
+			boss_timer = Goals.CENTER_AGAIN
 			var team := by.team if by else 0
 			giants[team] += 1
 			for h in heroes:
@@ -365,6 +382,9 @@ func _die(t: Unit, src: Unit, weapon: String) -> void:
 			var o := t.owner
 			if o != null and o.items[0] == "frontier":
 				o.crit_shots = mini(6, o.crit_shots + 3)
+	if t.kind == Unit.Kind.MINION and t.team == NEUTRAL:
+		goals.guard_died(t, by)
+	Levels.unit_died(self, t, by)
 	if t.is_building() and t.owner != null:
 		if t.owner.sentry == t: t.owner.sentry = null
 		if t.owner.dispenser == t: t.owner.dispenser = null
@@ -390,6 +410,7 @@ func _hero_died(h: Hero, src: Unit, by: Hero, weapon: String) -> void:
 	if by != null and by.team != h.team:
 		by.kills += 1
 		kills[by.team] += 1
+		Levels.hero_died(self, h, by)
 		if by.items[0] == "eyelander" and by.alive and by.heads < 4:
 			by.heads += 1
 			by.max_hp += 15.0
@@ -492,6 +513,8 @@ func _self_hurt(h: Hero, amt: float) -> void:
 # --- heroes -----------------------------------------------------------------
 
 func _step_hero(h: Hero, c: Cmd, dt: float) -> void:
+	if c.pick > 0:
+		Levels.pick(self, h, c.pick - 1)
 	if not h.alive:
 		h.respawn_t -= dt
 		if h.respawn_t <= 0.0:
@@ -630,7 +653,7 @@ func _hero_abilities(h: Hero, c: Cmd, p_alt: bool, p_ability: bool, p_special: b
 	match h.cls:
 		"scout":
 			if p_ability and h.cd_ability <= 0.0:
-				h.cd_ability = 3.0
+				h.cd_ability = 3.0 * float(h.mods.get("dash", 1.0))
 				h.dash_t = 0.2
 				h.dash_vel = move_dir * 1250.0
 				event("dash", {"pos": h.pos})
@@ -786,7 +809,7 @@ func _heal_beam(h: Hero, c: Cmd, dt: float) -> void:
 		return
 	h.disguise = ""
 	h.reveal_t = maxf(h.reveal_t, 0.3)
-	var rate := 33.0 * (1.8 if h.beam.last_hurt > 6.0 else 1.0)
+	var rate := 33.0 * h.strength() * float(h.mods.get("heal", 1.0)) * (1.8 if h.beam.last_hurt > 6.0 else 1.0)
 	var done := heal(h.beam, rate * dt, h, 1.3)
 	h.beam.burn_t = maxf(0.0, h.beam.burn_t - dt)
 	if h.uber_t <= 0.0 and h.crit_t <= 0.0:
@@ -1110,14 +1133,14 @@ func _step_sentry(s: Unit, dt: float) -> void:
 		return
 	s.atk_t -= dt
 	s.think_t -= dt
-	var reach: float = Defs.ITEMS["gunslinger" if s.sub == "mini" else "wrench"].sentry_range
+	var reach: float = s.owner.gear.sentry_range
 	if s.think_t <= 0.0:
 		s.think_t = 0.2
 		s.target = null
 		var best := INF
 		for u: Unit in foes[s.team]:
 			var d := u.pos.distance_to(s.pos) - u.radius
-			if d > reach or u.kind == Unit.Kind.BOSS or not ai_sees(s.team, u, s.pos) or not arena.clear_shot(s.pos, u.pos):
+			if d > reach or u.team == NEUTRAL or not ai_sees(s.team, u, s.pos) or not arena.clear_shot(s.pos, u.pos):
 				continue
 			if u.is_structure() and not structure_open(u):
 				continue
@@ -1134,7 +1157,7 @@ func _step_sentry(s: Unit, dt: float) -> void:
 		s.reveal_t = 1.0
 		event("shot", {"pos": s.pos, "kind": "sentry", "id": s.id, "angle": s.aim})
 		event("tracer", {"a": s.pos + Vector2.from_angle(s.aim) * 26.0, "b": s.target.pos, "team": s.team, "big": false})
-		damage(s.target, Defs.ITEMS["gunslinger" if s.sub == "mini" else "wrench"].sentry_dmg, s, "sentry")
+		damage(s.target, s.owner.gear.sentry_dmg, s, "sentry")
 
 
 func _step_dispenser(b: Unit, dt: float) -> void:
@@ -1231,7 +1254,7 @@ func _step_minion(m: Unit, dt: float) -> void:
 		for u: Unit in foes[m.team]:
 			var d := u.pos.distance_to(m.pos) - u.radius - m.radius
 			if u.kind == Unit.Kind.HERO: d += 130.0
-			if d >= best or u.kind == Unit.Kind.BOSS or not ai_sees(m.team, u, m.pos):
+			if d >= best or u.team == NEUTRAL or not ai_sees(m.team, u, m.pos):
 				continue
 			if u.is_structure() and not structure_open(u):
 				continue
@@ -1267,8 +1290,9 @@ func _step_minion(m: Unit, dt: float) -> void:
 
 
 func _minion_attack(m: Unit, t: Unit) -> void:
+	event("strike", {"pos": m.pos, "id": m.id})
 	match m.sub:
-		"ranged":
+		"ranged", "guard":
 			m.atk_t = 1.15
 			var p := Proj.new()
 			p.kind = "bullet"
@@ -1286,6 +1310,9 @@ func _minion_attack(m: Unit, t: Unit) -> void:
 			m.atk_t = 1.1
 			event("swing", {"pos": m.pos, "angle": m.aim, "range": 100.0, "arc": 1.8, "team": m.team})
 			damage(t, 40.0 * (3.0 if t.is_structure() else 1.0), m, "robot")
+		"brute":
+			m.atk_t = 1.2
+			damage(t, 26.0 * m.power, m, "robot")
 		_:
 			m.atk_t = rng.randf_range(0.7, 0.9)
 			damage(t, 9.0 * m.power, m, "robot")
@@ -1294,7 +1321,7 @@ func _minion_attack(m: Unit, t: Unit) -> void:
 func _count_cover(t: Unit) -> void:
 	t.cover = 0
 	for u: Unit in foes[t.team]:
-		if u.kind == Unit.Kind.MINION and u.pos.distance_squared_to(t.pos) < 520.0 * 520.0:
+		if u.kind == Unit.Kind.MINION and u.team != NEUTRAL and u.pos.distance_squared_to(t.pos) < 520.0 * 520.0:
 			t.cover += 1
 
 
@@ -1315,7 +1342,7 @@ func _step_tower(t: Unit, dt: float) -> void:
 		var best := INF
 		for u: Unit in foes[t.team]:
 			var d := u.pos.distance_to(t.pos) - u.radius
-			if d > TOWER_RANGE or u.kind == Unit.Kind.BOSS or not ai_sees(t.team, u, t.pos):
+			if d > TOWER_RANGE or u.team == NEUTRAL or not ai_sees(t.team, u, t.pos):
 				continue
 			var score := d
 			if u is Hero:
@@ -1354,10 +1381,14 @@ func _step_boss_timer(dt: float) -> void:
 	if call_timer <= 0.0:
 		call_timer = 5.0
 		_boss_votes()
-	if boss != null:
+	if boss != null or goals.intel != Goals.Intel.NONE:
 		return
 	boss_timer -= dt
 	if boss_timer <= 0.0:
+		next_is_boss = not next_is_boss
+		if next_is_boss:   # it was the turn of the briefcase
+			goals.drop_intel()
+			return
 		boss = _add_fixed(Unit.Kind.BOSS, NEUTRAL, Arena.BOSS_POS, 2600.0 + time * 1.5, 70.0)
 		boss.home = Arena.BOSS_POS
 		notice("The boss woke up in the middle of the map!")

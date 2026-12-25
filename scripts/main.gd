@@ -9,6 +9,8 @@ var view: GameView
 var hud: Hud
 var me: Hero
 var paused := false
+var pick := 0                # upgrade that the player chose (1 or 2), sent with the next step
+var hold_fire := false       # after a click on a card: no shot until the button is up
 var autopilot: Bot = null    # tests/capture.gd lets a bot play for the human
 
 
@@ -55,6 +57,7 @@ func start_match(cls: String, items: Array[String], team: int, match_seed := 0) 
 	hud.setup(world, me, view)
 	hud.action.connect(_on_hud)
 	menu.visible = false
+	pick = 0
 	_pause(false)
 
 
@@ -62,14 +65,20 @@ func end_match() -> void:
 	autopilot = null
 	if world == null:
 		return
-	view.queue_free()
-	hud.queue_free()
+	for n: CanvasItem in [view, hud]:   # hidden first: nothing may draw a match that is gone
+		n.hide()
+		n.set_process(false)
+		n.queue_free()
 	world.dispose()
 	world = null
 	me = null
 
 
 func _on_hud(id: String) -> void:
+	if id.begins_with("pick:"):
+		pick = int(id.get_slice(":", 1))
+		hold_fire = true
+		return
 	match id:
 		"resume": _pause(false)
 		"mute": sfx.muted = not sfx.muted
@@ -110,6 +119,8 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 	if ev.keycode == KEY_ESCAPE and world.winner < 0:
 		if menu.visible: _close_class_menu()
 		else: _pause(not paused)
+	if ev.physical_keycode in [KEY_1, KEY_KP_1]: pick = 1
+	elif ev.physical_keycode in [KEY_2, KEY_KP_2]: pick = 2
 
 
 func _physics_process(dt: float) -> void:
@@ -125,6 +136,8 @@ func _physics_process(dt: float) -> void:
 func _read_input() -> Cmd:
 	var c := Cmd.new()
 	c.aim = view.aim_world
+	c.pick = pick
+	pick = 0
 	if menu.visible:
 		return c
 	var v := Vector2(
@@ -133,7 +146,9 @@ func _read_input() -> Cmd:
 		float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN))
 			- float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)))
 	c.move = v if me.team == 0 else -v   # BLU sees the map turned around
-	c.fire = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var down := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	hold_fire = hold_fire and down
+	c.fire = down and not hold_fire and not hud.on_card()
 	c.alt = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	c.ability = Input.is_physical_key_pressed(KEY_SPACE)
 	c.special = Input.is_physical_key_pressed(KEY_E)

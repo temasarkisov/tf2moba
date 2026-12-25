@@ -30,6 +30,12 @@ print(f"RED wins {sum(m['winner'] == 0 for m in ended)}, BLU wins {sum(m['winner
 print(f"boss kills per match {sum(sum(m['boss']) for m in matches)/len(matches):.1f}, hero kills {sum(sum(m['kills']) for m in matches)/len(matches):.0f}, "
       f"{sum(m['ms_per_tick'] for m in matches)/len(matches):.2f} ms per tick")
 
+n = len(matches)
+print("per match: " + ", ".join(f"{name} {sum(m['goals'][k] for m in matches)/n:.1f}" for k, name in
+      (("point", "points captured"), ("salvage", "camp rewards"), ("home", "briefcases home"))))
+print("first hero at level: " + ", ".join(f"{i+2} at {sorted(m['reached'][i] for m in matches if len(m['reached']) > i)[sum(len(m['reached']) > i for m in matches)//2]} min"
+      for i in range(9) if any(len(m["reached"]) > i for m in matches)))
+print(f"level at the end: {sum(h['level'] for m in matches for h in m['heroes'])/n/6:.1f}, biggest team difference (3 heroes): middle {sorted(m['gap'] for m in matches)[n//2]}")
 for i in range(8):
     t = sorted(m["falls"][i] for m in matches if len(m["falls"]) > i)
     if t:

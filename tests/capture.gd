@@ -30,6 +30,8 @@ func _run(args: PackedStringArray) -> void:
 		"tricks": await _tricks()
 		"perf": await _perf()
 		"base": await _base()
+		"goals": await _goals()
+		"motion": await _motion()
 		_: await _match(what, args)
 	main.end_match()
 	await process_frame
@@ -113,7 +115,7 @@ func _input() -> void:
 	key(KEY_W, false)
 	var y1: float = main.view.vp(me.pos).y
 	check(y1 < y0 - 150.0, "W moves up on the screen for team %d (%.0f -> %.0f)" % [me.team, y0, y1])
-	me.pos = Vector2(1600, 4700 if me.team == 0 else 900)  # outside the base, which refills ammo
+	me.pos = Vector2(1440, 3860 if me.team == 0 else 780)  # outside the base, which refills ammo
 	await wait(0.4)
 	var clip := me.clip
 	mouse(Vector2(1100, 250), MOUSE_BUTTON_LEFT, true)
@@ -123,7 +125,7 @@ func _input() -> void:
 	check(me.clip < clip, "left mouse shoots")
 	mouse(Vector2(1100, 250), MOUSE_BUTTON_LEFT, false)
 	var hp := me.hp
-	me.pos = Vector2(800, 4300 if me.team == 0 else 1300)
+	me.pos = Vector2(720, 3500 if me.team == 0 else 1140)
 	key(KEY_SPACE, true)
 	await wait(0.2)
 	key(KEY_SPACE, false)
@@ -155,8 +157,8 @@ func _boss() -> void:
 	main.start_match("heavy", ["minigun", "sandwich"] as Array[String], 0, 8)
 	var w: World = main.world
 	w.boss_timer = 0.05
-	main.me.pos = Vector2(1560, 3010)
-	w.heroes[1].pos = Vector2(1700, 3040)
+	main.me.pos = Vector2(1400, 2720)
+	w.heroes[1].pos = Vector2(1540, 2750)
 	await wait(0.4)
 	check(w.boss != null, "boss wakes up")
 	mouse(Vector2(820, 200), MOUSE_BUTTON_LEFT, true)
@@ -188,12 +190,12 @@ func _tricks() -> void:
 		w.heroes[i + 1].bot = null
 	var set_up := func(h: Hero, cls: String, items: Array[String], pos: Vector2) -> void:
 		h.equip(cls, items); h.title = h.def.name; h.reset_for_spawn(); h.pos = pos; h.prev_pos = pos
-	main.me.pos = Vector2(800, 3300)
-	set_up.call(w.heroes[1], "medic", it.call("syringe", "medigun"), Vector2(1000, 3380))
-	set_up.call(w.heroes[2], "heavy", it.call("minigun", "sandwich"), Vector2(1050, 3200))
-	set_up.call(w.heroes[3], "spy", it.call("revolver", "inviswatch"), Vector2(620, 3360))
-	set_up.call(w.heroes[4], "pyro", it.call("backburner", "jetpack"), Vector2(760, 2990))
-	set_up.call(w.heroes[5], "engineer", it.call("shotgun", "wrench"), Vector2(1010, 2900))
+	main.me.pos = Vector2(720, 2820)
+	set_up.call(w.heroes[1], "medic", it.call("syringe", "medigun"), Vector2(920, 2900))
+	set_up.call(w.heroes[2], "heavy", it.call("minigun", "sandwich"), Vector2(970, 2720))
+	set_up.call(w.heroes[3], "spy", it.call("revolver", "inviswatch"), Vector2(540, 2880))
+	set_up.call(w.heroes[4], "pyro", it.call("backburner", "jetpack"), Vector2(680, 2510))
+	set_up.call(w.heroes[5], "engineer", it.call("shotgun", "wrench"), Vector2(930, 2420))
 	w.heroes[3].disguise = "sniper"
 	w.heroes[3].disguise_items = it.call("rifle", "jarate")
 	w.heroes[1].uber_t = 9.0
@@ -249,6 +251,8 @@ func _match(cls: String, args: PackedStringArray) -> void:
 	for i in int(skip * 30):
 		main.world.step(1.0 / 30.0, {main.me.id: main.autopilot.think(1.0 / 30.0)})
 		main.world.events.clear()
+	main.hud.banner_t = 0.0
+	main.hud._last_xp = main.hud._total_xp()
 	for i in n:
 		for k in 60:  # wait for a fight, so the picture shows something
 			await wait(0.1)
@@ -284,3 +288,165 @@ func _perf() -> void:
 	times.sort()
 	print("perf: one frame takes %.1f ms (slowest 5%%: %.1f ms), %d draw calls" % [times[300] / 1000.0, times[570] / 1000.0,
 		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)])
+
+
+func _place(h: Hero, cls: String, items: Array[String], pos: Vector2) -> void:
+	h.equip(cls, items)
+	h.title = h.def.name
+	h.reset_for_spawn()
+	h.pos = pos
+	h.prev_pos = pos
+
+
+## Supply point, camp, briefcase, levels and the two upgrade cards, with real keys and clicks.
+func _goals() -> void:
+	var team := 1 if OS.get_cmdline_user_args().has("blu") else 0
+	main.start_match("soldier", ["rocket", "gunboats"] as Array[String], team, 8)
+	var w: World = main.world
+	var me: Hero = main.me
+	for i in 5:
+		w.heroes[i + 1].bot = null
+	w.boss_timer = 999.0
+	var name := "goals%d_" % team
+	# supply point
+	me.pos = Arena.point_pos(0) + Vector2(70, 40)
+	await wait(2.5)
+	await shot(name + "point")
+	check(w.goals.points[0].part > 0.3, "the point fills while I stand on it")
+	await wait(3.0)
+	check(w.goals.points[0].owner == team, "the point is ours")
+	# levels and upgrades
+	Levels.give(w, me, 520.0)
+	await wait(0.3)
+	check(me.level >= 3 and main.hud.buttons.size() == 2, "two upgrade cards at level %d" % me.level)
+	await shot(name + "offer")
+	var clip := me.clip
+	await button(main.hud, "pick:2")
+	await wait(0.1)
+	check(me.picks == ([1] as Array[int]) and me.clip == clip, "a click chooses the second card and does not shoot")
+	Levels.give(w, me, 1200.0)
+	await wait(0.2)
+	key(KEY_1, true)
+	await wait(0.05)
+	key(KEY_1, false)
+	await wait(0.1)
+	check(me.picks == ([1, 0] as Array[int]), "key 1 chooses the first card (%s)" % str(me.picks))
+	# camp
+	var camp: Goals.Camp = w.goals.camps[0]
+	for c in w.goals.camps:
+		c.wait = 0.0
+	me.pos = camp.pos + (Arena.BOSS_POS - camp.pos).normalized() * 250.0
+	await wait(1.0)
+	await shot(name + "camp")
+	check(camp.guards.size() == 3, "three robots live in the camp")
+	w.damage(camp.guards[0], 30.0, me, "rocket")
+	await wait(1.2)
+	await shot(name + "camp_fight")
+	me.uber_t = 5.0
+	me.pos = camp.pos + Vector2(0, 100)
+	for g in camp.guards.duplicate():
+		w.damage(g, 9999.0, me, "rocket")
+	await wait(0.25)
+	await shot(name + "camp_clear")
+	# briefcase
+	w.goals.drop_intel()
+	await wait(0.2)
+	await shot(name + "intel_far")
+	me.pos = Arena.BOSS_POS - Arena.forward(team) * 160.0
+	await wait(0.5)
+	await shot(name + "intel_free")
+	var up := KEY_W
+	key(up, true)
+	await wait(0.6)
+	key(up, false)
+	check(me.intel, "walking over the briefcase takes it")
+	await wait(0.5)
+	await shot(name + "intel_mine")
+	me.pos = Arena.spawn_pos(team)
+	await wait(0.3)
+	check(not me.intel and w.goals.has_plans(team), "the briefcase is home")
+	await shot(name + "intel_home")
+	key(KEY_ESCAPE, true)
+	key(KEY_ESCAPE, false)
+	await wait(0.2)
+	await shot(name + "pause")
+
+
+## Several moments of one movement side by side, to check motion in still pictures.
+func _strip(name: String, u: Unit, n: int, gap: float, half := 100) -> void:
+	var out_img := Image.create_empty(half * 2 * n, half * 2, false, Image.FORMAT_RGB8)
+	for i in n:
+		await RenderingServer.frame_post_draw
+		var img := root.get_texture().get_image()
+		img.convert(Image.FORMAT_RGB8)
+		var at: Vector2 = main.view.get_canvas_transform() * main.view.smooth(u)
+		out_img.blit_rect(img, Rect2i(Vector2i(at) - Vector2i(half, half), Vector2i(half, half) * 2), Vector2i(half * 2 * i, 0))
+		await wait(gap)
+	out_img.save_png("%s/motion_%s.png" % [out, name])
+
+
+func _motion() -> void:
+	main.start_match("soldier", ["rocket", "banner"] as Array[String], 0, 8)
+	var w: World = main.world
+	var me: Hero = main.me
+	for i in 5:
+		w.heroes[i + 1].bot = null
+	w.boss_timer = 999.0
+	main.view.camera.zoom = Vector2(2.0, 2.0)
+	var start := Vector2(720, 3000)
+	for h in w.heroes:
+		if h != me:
+			h.pos = Arena.spawn_pos(h.team)
+	me.pos = start
+	mouse(Vector2(1300, 450))
+	await wait(1.0)
+	key(KEY_D, true)
+	await wait(0.25)
+	await _strip("walk", me, 10, 0.03)
+	key(KEY_D, false)
+	me.pos = start
+	key(KEY_W, true)      # walks up, aims right
+	await wait(0.25)
+	await _strip("side", me, 10, 0.03)
+	key(KEY_W, false)
+	me.pos = start
+	key(KEY_A, true)      # walks back
+	await wait(0.25)
+	await _strip("back", me, 10, 0.03)
+	key(KEY_A, false)
+	await wait(0.6)
+	me.clip = 4
+	mouse(Vector2(1300, 450), MOUSE_BUTTON_LEFT, true)
+	await _strip("shoot", me, 10, 0.03)
+	mouse(Vector2(1300, 450), MOUSE_BUTTON_LEFT, false)
+	await wait(0.9)
+	await _strip("reload", me, 10, 0.06)
+	# robots
+	w.wave_timer = 0.0
+	await wait(0.1)
+	w.wave_timer = 99.0
+	var robots: Array[Unit] = []
+	for u in w.units:
+		if u.kind == Unit.Kind.MINION and u.team == 0 and u.lane == 0:
+			robots.append(u)
+	me.pos = robots[0].pos + Vector2(-150, -100)
+	me.uber_t = 99.0
+	await wait(0.5)
+	me.pos = robots[0].pos + Vector2(-150, -100)
+	await _strip("robot_walk", robots[0], 10, 0.05)
+	var foe := w.heroes[3]
+	_place(foe, "heavy", ["minigun", "sandwich"], robots[0].pos + Vector2(0, -90))
+	foe.uber_t = 99.0
+	await wait(0.5)
+	me.pos = robots[0].pos + Vector2(-190, 0)
+	await _strip("robot_hit", robots[0], 10, 0.05)
+	w.damage(robots[0], 9999.0, foe, "minigun")
+	await _strip("robot_dead", robots[0], 10, 0.05)
+	foe.uber_t = 0.0
+	foe.vel = Vector2(200, 0)
+	await wait(0.3)
+	w.damage(foe, 9999.0, me, "rocket")
+	var spot := Unit.new()   # the view follows the place, the hero is gone
+	spot.pos = foe.pos
+	spot.prev_pos = foe.pos
+	await _strip("hero_dead", spot, 10, 0.05)
