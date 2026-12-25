@@ -1,42 +1,75 @@
 class_name Art
 extends RefCounted
-## All drawing of characters, robots and buildings. Everything is made from simple shapes;
-## there are no image files. The font is Lilita One (free, see fonts/OFL.txt). Characters are designed facing right with a radius of 26.
+## All drawing of characters, robots and buildings. There are no image files: everything is made
+## from simple shapes, shaded by one light from the upper left. Characters face right, radius 26.
+## Fonts: Barlow Condensed (free, see fonts/OFL.txt).
 
-const INK := Color("241a18")
-const TEAM: Array[Color] = [Color("c8423a"), Color("4c8dc4"), Color("8d5bc0")]
-const TEAM_DARK: Array[Color] = [Color("8a2826"), Color("2b5a88"), Color("5a3585")]
-const TEAM_LIGHT: Array[Color] = [Color("f0826c"), Color("93c9ee"), Color("c39ae8")]
-const CREAM := Color("f6ead0")
-const GOLD := Color("f4b63f")
-const GREEN := Color("6ec14b")
-const SKIN := Color("eab98f")
-const STEEL := Color("7f8a91")
-const STEEL_DARK := Color("4b545b")
-const WOOD := Color("8a5a34")
+const INK := Color("17181a")
+const TEAM: Array[Color] = [Color("ad3f38"), Color("4a7c9e"), Color("75608f")]
+const TEAM_DARK: Array[Color] = [Color("632824"), Color("284860"), Color("41364f")]
+const TEAM_LIGHT: Array[Color] = [Color("de8370"), Color("8fbdd8"), Color("b5a2cc")]
+const CREAM := Color("e9e2d0")
+const MUTED := Color("a39d90")
+const GOLD := Color("d9a24a")
+const GREEN := Color("8db565")
+const DANGER := Color("d8513e")
+const PANEL := Color("1b1c1e")
+const LINE := Color(1, 1, 1, 0.10)
+const SKIN := Color("cf9f7c")
+const SKIN_DARK := Color("6b4430")
+const STEEL := Color("868c90")
+const STEEL_DARK := Color("42474b")
+const GUNMETAL := Color("33373b")
+const WOOD := Color("70492e")
+const LEATHER := Color("4a3527")
 
-const FONT := preload("res://fonts/LilitaOne-Regular.ttf")
+const FONT := preload("res://fonts/BarlowCondensed-SemiBold.ttf")
+const BOLD := preload("res://fonts/BarlowCondensed-Bold.ttf")
+const BODY := preload("res://fonts/BarlowCondensed-Medium.ttf")
 
+const LIGHT := Vector2(-0.55, -0.835)   # where the light comes from, on the screen
+
+static var _light := LIGHT              # the same direction inside the current transform
+static var _circles := {}
+static var _fans := {}
+static var _soft: ImageTexture
+static var _spaced: FontVariation
+
+
+# --- text and panels --------------------------------------------------------
 
 static func font() -> Font:
 	return FONT
 
 
+## Small capital labels with wider letter spacing.
+static func spaced() -> Font:
+	if _spaced == null:
+		_spaced = FontVariation.new()
+		_spaced.base_font = FONT
+		_spaced.spacing_glyph = 1
+	return _spaced
+
+
 ## align: 0 = left, 1 = center, 2 = right. pos is the middle of the text line.
-static func text(ci: CanvasItem, pos: Vector2, s: String, size: int, col: Color, align := 0, outline := 0) -> void:
-	var f := font()
+## shade > 0 adds a thin dark edge, for text on top of the map.
+static func text(ci: CanvasItem, pos: Vector2, s: String, size: int, col: Color, align := 0, shade := 0, f: Font = FONT) -> void:
 	var w := f.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	var p := pos + Vector2([0.0, -w * 0.5, -w][align], (f.get_ascent(size) - f.get_descent(size)) * 0.5)
-	if outline > 0:
-		ci.draw_string_outline(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, outline, Color(INK, col.a))
+	if shade > 0:
+		ci.draw_string_outline(f, p + Vector2(0, 1), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, shade, Color(0.05, 0.05, 0.06, 0.7 * col.a))
 	ci.draw_string(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
 
 
-static func text_width(s: String, size: int) -> float:
-	return font().get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+static func label(ci: CanvasItem, pos: Vector2, s: String, size: int, col: Color, align := 0, shade := 0) -> void:
+	text(ci, pos, s.to_upper(), size, col, align, shade, spaced())
 
 
-static func panel(ci: CanvasItem, r: Rect2, col: Color, border := INK, width := 3, corner := 8) -> void:
+static func text_width(s: String, size: int, f: Font = FONT) -> float:
+	return f.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+
+
+static func panel(ci: CanvasItem, r: Rect2, col: Color, border := LINE, width := 1, corner := 2) -> void:
 	var b := StyleBoxFlat.new()
 	b.bg_color = col
 	b.border_color = border
@@ -45,367 +78,594 @@ static func panel(ci: CanvasItem, r: Rect2, col: Color, border := INK, width := 
 	ci.draw_style_box(b, r)
 
 
-static func ellipse(ci: CanvasItem, c: Vector2, rx: float, ry: float, col: Color, ink := 2.5) -> void:
+# --- shaded shapes ----------------------------------------------------------
+
+## Use this instead of draw_set_transform, so that light stays fixed when things turn.
+static func turn(ci: CanvasItem, m: Transform2D) -> void:
+	ci.draw_set_transform_matrix(m)
+	_light = LIGHT.rotated(-m.get_rotation())
+
+
+static func unturn(ci: CanvasItem) -> void:
+	turn(ci, Transform2D.IDENTITY)
+
+
+static func edge(col: Color) -> Color:
+	return Color(col.r * 0.24, col.g * 0.24, col.b * 0.27, col.a)
+
+
+## A convex shape: brighter on the side of the light, darker on the other side.
+static func shape(ci: CanvasItem, pts: PackedVector2Array, col: Color, ink := 1.2) -> void:
+	var n := pts.size()
+	var lo := pts[0]
+	var hi := pts[0]
+	for p in pts:
+		lo = lo.min(p)
+		hi = hi.max(p)
+	var c := (lo + hi) * 0.5
+	var half := ((hi - lo) * 0.5).max(Vector2(0.01, 0.01))
 	if ink > 0.0:
-		_ell(ci, c, rx + ink, ry + ink, Color(INK, col.a))
-	_ell(ci, c, rx, ry, col)
+		var line := pts.duplicate()
+		line.append(pts[0])
+		line.append(pts[1])
+		ci.draw_polyline(line, edge(col), ink * 2.0)
+	var cols := PackedColorArray()
+	for p in pts:
+		var k := ((p - c) / half).normalized().dot(_light)
+		var q := col.lerp(Color(1.0, 0.95, 0.84, col.a), k * 0.27) if k > 0.0 else col.lerp(Color(0.05, 0.05, 0.09, col.a), -k * 0.45)
+		cols.append(q)
+	var all := pts.duplicate()
+	all.append(c)
+	cols.append(col)
+	if not _fans.has(n):
+		var idx := PackedInt32Array()
+		for i in n:
+			idx.append_array([n, i, (i + 1) % n])
+		_fans[n] = idx
+	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), _fans[n], all, cols)
 
 
-static func _ell(ci: CanvasItem, c: Vector2, rx: float, ry: float, col: Color) -> void:
+static func ellipse(ci: CanvasItem, c: Vector2, rx: float, ry: float, col: Color, ink := 1.2) -> void:
+	shape(ci, Transform2D(Vector2(rx, 0), Vector2(0, ry), c) * _circle(maxf(rx, ry)), col, ink)
+
+
+## An ellipse with one color and no light: marks on the ground, dark holes.
+static func flat(ci: CanvasItem, c: Vector2, rx: float, ry: float, col: Color) -> void:
+	ci.draw_colored_polygon(Transform2D(Vector2(rx, 0), Vector2(0, ry), c) * _circle(maxf(rx, ry)), col)
+
+
+static func _circle(r: float) -> PackedVector2Array:
+	var n := clampi(int(r * 0.9), 18, 96)
+	if not _circles.has(n):
+		var pts := PackedVector2Array()
+		for i in n:
+			pts.append(Vector2.from_angle(TAU * i / n))
+		_circles[n] = pts
+	return _circles[n]
+
+
+static func box(ci: CanvasItem, x: float, y: float, w: float, h: float, col: Color, ink := 1.2) -> void:
+	shape(ci, PackedVector2Array([Vector2(x, y), Vector2(x + w, y), Vector2(x + w, y + h), Vector2(x, y + h)]), col, ink)
+
+
+## A box with cut corners: metal parts.
+static func plate(ci: CanvasItem, x: float, y: float, w: float, h: float, cut: float, col: Color, ink := 1.2) -> void:
+	shape(ci, PackedVector2Array([Vector2(x + cut, y), Vector2(x + w - cut, y), Vector2(x + w, y + cut), Vector2(x + w, y + h - cut),
+		Vector2(x + w - cut, y + h), Vector2(x + cut, y + h), Vector2(x, y + h - cut), Vector2(x, y + cut)]), col, ink)
+
+
+## Arms and legs: a thick line with round ends.
+static func limb(ci: CanvasItem, a: Vector2, b: Vector2, r: float, col: Color, ink := 1.2) -> void:
+	var dir := (b - a).angle()
 	var pts := PackedVector2Array()
-	var n := clampi(int(maxf(rx, ry) * 0.7), 24, 96)
-	for i in n:
-		var a := TAU * i / n
-		pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
-	ci.draw_colored_polygon(pts, col)
-
-
-static func box(ci: CanvasItem, x: float, y: float, w: float, h: float, col: Color, ink := 2.5) -> void:
-	ci.draw_rect(Rect2(x - ink, y - ink, w + ink * 2.0, h + ink * 2.0), INK)
-	ci.draw_rect(Rect2(x, y, w, h), col)
+	for i in 6:
+		pts.append(b + Vector2.from_angle(dir - PI * 0.5 + PI * i / 5.0) * r)
+	for i in 6:
+		pts.append(a + Vector2.from_angle(dir + PI * 0.5 + PI * i / 5.0) * r)
+	shape(ci, pts, col, ink)
 
 
 static func ring(ci: CanvasItem, c: Vector2, r: float, col: Color, width: float) -> void:
 	ci.draw_arc(c, r, 0.0, TAU, clampi(int(r * 0.4), 32, 160), col, width, true)
 
 
+## A soft round spot: smoke, light, shadow.
+static func glow(ci: CanvasItem, c: Vector2, rx: float, ry: float, col: Color) -> void:
+	if _soft == null:
+		var img := Image.create_empty(64, 64, false, Image.FORMAT_RGBA8)
+		for y in 64:
+			for x in 64:
+				var k := clampf(1.0 - Vector2(x - 31.5, y - 31.5).length() / 31.5, 0.0, 1.0)
+				img.set_pixel(x, y, Color(1, 1, 1, k * k * (3.0 - 2.0 * k)))
+		_soft = ImageTexture.create_from_image(img)
+	ci.draw_texture_rect(_soft, Rect2(c.x - rx, c.y - ry, rx * 2.0, ry * 2.0), false, col)
+
+
 # --- heroes -----------------------------------------------------------------
+
+const COATS := {"heavy": Vector2(16, 27), "scout": Vector2(10, 18), "medic": Vector2(12, 20), "pyro": Vector2(13, 22),
+	"spy": Vector2(10.5, 19), "engineer": Vector2(12.5, 20), "soldier": Vector2(13, 23), "demoman": Vector2(12.5, 22), "sniper": Vector2(11, 19.5)}
 
 ## look: {cls, items, team, flash, walk, spin, swing, charge, heads, crit}
 static func hero(ci: CanvasItem, pos: Vector2, angle: float, scale: float, look: Dictionary) -> void:
 	var cls: String = look.cls
 	var team: int = look.team
+	var gear: String = look.items[1]
 	var coat := TEAM[team]
 	var dark := TEAM_DARK[team]
-	var skin := SKIN
-	if look.get("flash", 0.0) > 0.0:
-		coat = coat.lerp(Color.WHITE, 0.65)
-		skin = Color.WHITE
+	var skin := SKIN if cls != "demoman" else SKIN_DARK
+	var hit: bool = look.get("flash", 0.0) > 0.0
+	if hit:
+		coat = coat.lerp(Color.WHITE, 0.6)
+		skin = skin.lerp(Color.WHITE, 0.7)
 	var base := Transform2D(angle, Vector2(scale, scale), 0.0, pos)
-	ci.draw_set_transform_matrix(base)
-	var step: float = sin(look.get("walk", 0.0)) * 5.0
+	turn(ci, base)
+	var step: float = sin(look.get("walk", 0.0)) * 7.0
+	var s: Vector2 = COATS[cls]
 
-	# feet
-	ellipse(ci, Vector2(step, -10), 9, 6, INK, 0.0)
-	ellipse(ci, Vector2(-step, 10), 9, 6, INK, 0.0)
+	# legs and boots
+	var pants := Color("5b5346") if cls in ["scout", "soldier", "sniper", "engineer"] else GUNMETAL
+	var foot := s.y * 0.42
+	limb(ci, Vector2(-2, -foot), Vector2(step, -foot), 5.0, pants)
+	limb(ci, Vector2(-2, foot), Vector2(-step, foot), 5.0, pants)
+	limb(ci, Vector2(step, -foot), Vector2(step + 6, -foot), 4.4, LEATHER)
+	limb(ci, Vector2(-step, foot), Vector2(-step + 6, foot), 4.4, LEATHER)
 
-	# back items
-	match look.items[1]:
+	# things on the back
+	match gear:
 		"gunboats", "jetpack":
-			box(ci, -24, -11, 12, 9, STEEL)
-			box(ci, -24, 2, 12, 9, STEEL)
+			for y: float in [-12.0, 2.0]:
+				plate(ci, -24, y, 14, 10, 2.5, STEEL)
+				box(ci, -26, y + 2.5, 3, 5, GUNMETAL, 0.8)
 		"banner":
-			box(ci, -22, -9, 10, 18, WOOD)
-			ci.draw_rect(Rect2(-22, -3, 10, 6), CREAM)
+			plate(ci, -23, -10, 12, 20, 2, WOOD)
+			box(ci, -23, -3.5, 12, 7, coat, 0.6)
+			limb(ci, Vector2(-17, 8), Vector2(-17, 20), 1.5, STEEL)
 		"razorback":
-			box(ci, -22, -12, 8, 24, WOOD)
+			plate(ci, -21, -13, 8, 26, 2, WOOD)
+			for y: float in [-8.0, 0.0, 8.0]:
+				ci.draw_line(Vector2(-20, y), Vector2(-14, y), STEEL, 1.4)
 		"medigun", "kritzkrieg":
-			box(ci, -25, -11, 13, 22, STEEL if look.items[1] == "medigun" else GOLD)
-			ci.draw_rect(Rect2(-22, -5, 7, 10), GREEN if look.items[1] == "medigun" else TEAM_LIGHT[team])
+			var metal := STEEL if gear == "medigun" else Color("b08a4a")
+			plate(ci, -24, -12, 14, 24, 4, metal)
+			ellipse(ci, Vector2(-17, 0), 4.5, 6, coat, 0.9)
 
 	# body
 	match cls:
 		"heavy":
-			ellipse(ci, Vector2(-3, 0), 19, 30, coat)
-			for i in 6:
-				ci.draw_circle(Vector2(-9 + i * 3.6, -18 + i * 7.2), 2.6, GOLD)
+			ellipse(ci, Vector2(-3, 0), s.x, s.y, coat)
+			ellipse(ci, Vector2(-4, 0), 12, 17, GUNMETAL.lightened(0.07), 0.9)       # vest
+			var belt := PackedVector2Array()
+			for i in 9:
+				belt.append(Vector2(-13 + i * 2.6, -19 + i * 4.8))
+			ci.draw_polyline(belt, edge(LEATHER), 6.0)
+			for i in 8:
+				var q := belt[i].lerp(belt[i + 1], 0.5)
+				ci.draw_line(q + Vector2(-1.8, 1.0), q + Vector2(1.8, -1.0), Color("b98d4e"), 2.2)
 		"scout":
-			ellipse(ci, Vector2(-2, 0), 13, 20, coat)
-			ellipse(ci, Vector2(-9, 0), 5, 11, WOOD, 1.5)
+			ellipse(ci, Vector2(-2, 0), s.x, s.y, coat)
+			limb(ci, Vector2(-9, -10), Vector2(-6, 9), 4.2, LEATHER)                 # bag
+			ci.draw_line(Vector2(-8, -9), Vector2(6, 11), edge(LEATHER), 2.4)
 		"medic":
-			ellipse(ci, Vector2(-3, 0), 15, 23, CREAM if look.get("flash", 0.0) <= 0.0 else Color.WHITE)
-			ci.draw_rect(Rect2(-8, -22, 10, 5), coat)
-			ci.draw_rect(Rect2(-8, 17, 10, 5), coat)
+			shape(ci, PackedVector2Array([Vector2(-8, -17), Vector2(-20, -13), Vector2(-21, 13), Vector2(-8, 17)]), CREAM.darkened(0.12))
+			ellipse(ci, Vector2(-3, 0), s.x, s.y, CREAM if not hit else Color.WHITE)
+			ci.draw_line(Vector2(-11, -11), Vector2(-11, 11), Color(INK, 0.35), 1.2)
+			for y: float in [-16.0, 16.0]:
+				ellipse(ci, Vector2(-2, y), 4, 2.6, coat, 0.7)
 		"pyro":
-			ellipse(ci, Vector2(-3, 0), 16, 24, coat.darkened(0.12))
-			ellipse(ci, Vector2(-17, 0), 7, 9, STEEL)
+			ellipse(ci, Vector2(-3, 0), s.x, s.y, coat.darkened(0.15))
+			ci.draw_line(Vector2(-13, -9), Vector2(7, -13), edge(coat), 2.6)
+			ci.draw_line(Vector2(-13, 9), Vector2(7, 13), edge(coat), 2.6)
+			if gear != "jetpack":
+				limb(ci, Vector2(-17, -8), Vector2(-17, 8), 6, STEEL)
+				ci.draw_line(Vector2(-22, 0), Vector2(-12, 0), GUNMETAL, 2.0)
 		"spy":
-			ellipse(ci, Vector2(-2, 0), 13, 21, coat.darkened(0.25))
-			for i in 5:
-				ci.draw_line(Vector2(-10, -14 + i * 7), Vector2(6, -14 + i * 7), Color(coat.lightened(0.25), 0.6), 1.2)
+			ellipse(ci, Vector2(-2, 0), s.x, s.y, coat.darkened(0.3))
+			for i in 7:
+				ci.draw_line(Vector2(-9, -12 + i * 4), Vector2(5, -12 + i * 4), Color(CREAM, 0.13), 0.8)
+			shape(ci, PackedVector2Array([Vector2(1, -5), Vector2(9, -2), Vector2(9, 2), Vector2(1, 5)]), CREAM, 0.6)
+			ci.draw_line(Vector2(3, 0), Vector2(9, 0), dark, 2.0)
 		"engineer":
-			ellipse(ci, Vector2(-2, 0), 15, 22, coat)
-			ci.draw_rect(Rect2(-12, -13, 16, 4), WOOD)
-			ci.draw_rect(Rect2(-12, 9, 16, 4), WOOD)
+			ellipse(ci, Vector2(-2, 0), s.x, s.y, coat)
+			for y: float in [-9.0, 9.0]:
+				limb(ci, Vector2(-11, y), Vector2(6, y), 2.2, WOOD, 0.8)
+			plate(ci, -15, -7, 7, 14, 1.5, WOOD)
+		"sniper":
+			ellipse(ci, Vector2(-2, 0), s.x, s.y, coat)
+			ellipse(ci, Vector2(-3, 0), 9.5, 13, LEATHER.lightened(0.12), 0.8)
+		"demoman":
+			ellipse(ci, Vector2(-2, 0), s.x, s.y, coat)
+			plate(ci, -13, -13, 20, 26, 5, GUNMETAL.lightened(0.05), 0.9)
+			for i in 3:
+				ellipse(ci, Vector2(-7, -8 + i * 8), 2.6, 2.6, STEEL, 0.7)
 		_:
-			ellipse(ci, Vector2(-2, 0), 15, 23, coat)
-			if cls == "soldier":
-				ci.draw_circle(Vector2(6, -15), 3.4, STEEL_DARK)
-				ci.draw_circle(Vector2(6, 15), 3.4, STEEL_DARK)
-			if cls == "demoman":
-				ci.draw_rect(Rect2(-9, -20, 15, 5), INK)
+			ellipse(ci, Vector2(-2, 0), s.x, s.y, coat)
+			ci.draw_line(Vector2(-10, -15), Vector2(7, -9), edge(LEATHER), 4.6)
+			ci.draw_line(Vector2(-10, 15), Vector2(7, 9), edge(LEATHER), 4.6)
+			for y: float in [-14.0, 14.0]:
+				ellipse(ci, Vector2(6, y), 3.0, 3.6, Color("5e6443"), 0.8)
 
-	_weapon(ci, base, look, team, skin)
-	ci.draw_set_transform_matrix(base)
+	_weapon(ci, base, look, team, skin, coat if cls != "medic" else CREAM)
+	turn(ci, base)
 
 	# head
 	match cls:
 		"scout":
-			ellipse(ci, Vector2(3, 0), 11, 11, skin)
-			ellipse(ci, Vector2(12, 0), 7, 8, dark, 2.0)
-			ellipse(ci, Vector2(1, 0), 11, 11, coat.lightened(0.1), 2.0)
-			ci.draw_circle(Vector2(1, -11), 4.0, INK)
-			ci.draw_line(Vector2(1, -11), Vector2(12, -9), INK, 2.0)
+			ellipse(ci, Vector2(3, 0), 8.5, 8, skin)
+			shape(ci, PackedVector2Array([Vector2(7, -7), Vector2(14, -5), Vector2(15.5, 0), Vector2(14, 5), Vector2(7, 7)]), dark)
+			ellipse(ci, Vector2(2, 0), 8.6, 8.6, coat.darkened(0.1))
+			ci.draw_arc(Vector2(1.5, 0), 9.4, -PI * 0.5 - 0.1, PI * 0.5 + 0.1, 14, GUNMETAL, 1.8, true)
+			ellipse(ci, Vector2(1.5, -9), 3.6, 2.2, GUNMETAL, 0.8)
+			ci.draw_line(Vector2(3, -10), Vector2(11, -8), GUNMETAL, 1.4)
 		"soldier":
-			ellipse(ci, Vector2(6, 0), 11, 11, skin)
-			ellipse(ci, Vector2(2, 0), 14.5, 14.5, Color("767345"))
-			ellipse(ci, Vector2(-1, -3), 7, 6, Color("9b9860"), 0.0)
+			ellipse(ci, Vector2(5, 0), 8.5, 8, skin)
+			ellipse(ci, Vector2(2.5, 0), 11.6, 11.2, Color("5c6044"))
+			ci.draw_arc(Vector2(2.5, 0), 9.2, -1.2, 1.2, 14, Color(edge(Color("5c6044")), 0.6), 1.2, true)
+			ci.draw_line(Vector2(-7, 0), Vector2(8, 0), Color(0, 0, 0, 0.22), 1.2)
 		"pyro":
-			ellipse(ci, Vector2(2, 0), 13, 13, Color("4c4a4e"))
-			ellipse(ci, Vector2(9, -6), 4, 4.5, CREAM, 1.5)
-			ellipse(ci, Vector2(9, 6), 4, 4.5, CREAM, 1.5)
-			ellipse(ci, Vector2(16, 0), 4.5, 4.5, STEEL, 2.0)
+			ellipse(ci, Vector2(2, 0), 10.4, 10, Color("3c3d40"))
+			for y: float in [-4.6, 4.6]:
+				ellipse(ci, Vector2(8, y), 2.8, 3.3, Color("a8c0c2"), 1.0)
+			ellipse(ci, Vector2(13.4, 0), 3.6, 3.6, STEEL)
+			ellipse(ci, Vector2(14, 0), 1.7, 1.7, GUNMETAL, 0.0)
 		"demoman":
-			ellipse(ci, Vector2(3, 0), 12, 12, Color("7a4a30") if skin != Color.WHITE else skin)
-			ellipse(ci, Vector2(-2, 0), 11, 12, INK, 1.0)
-			ci.draw_line(Vector2(0, -12), Vector2(12, 0), INK, 2.5)
-			ci.draw_circle(Vector2(11, -5), 4.0, INK)
-			ci.draw_circle(Vector2(11, 5), 2.2, CREAM)
+			ellipse(ci, Vector2(4, 0), 8.8, 8.6, skin)
+			ellipse(ci, Vector2(0.5, 0), 9.0, 9.2, Color("2c2d31"))
+			ci.draw_line(Vector2(3, -8.5), Vector2(11.5, 2), INK, 1.6)
+			ellipse(ci, Vector2(10.6, -3.6), 2.2, 2.7, INK, 0.0)
 		"heavy":
-			ellipse(ci, Vector2(4, 0), 13, 13, skin)
-			ellipse(ci, Vector2(10, 0), 5, 9, skin.darkened(0.22), 0.0)
-			ci.draw_line(Vector2(8, -6), Vector2(8, 6), INK, 2.5)
+			ellipse(ci, Vector2(4, 0), 9.6, 9.6, skin)
+			ci.draw_arc(Vector2(4, 0), 8.2, -0.9, 0.9, 10, Color(skin.darkened(0.45), 0.8), 2.6, true)
+			ci.draw_arc(Vector2(3, 0), 6.6, PI * 0.62, PI * 1.38, 10, Color(skin.darkened(0.3), 0.35), 3.0, true)
 		"engineer":
-			ellipse(ci, Vector2(5, 0), 11, 11, skin)
-			ellipse(ci, Vector2(1, 0), 13, 13, GOLD)
-			ci.draw_line(Vector2(-11, 0), Vector2(13, 0), GOLD.darkened(0.25), 4.0)
-			ci.draw_line(Vector2(12, -7), Vector2(12, 7), INK, 5.0)
+			ellipse(ci, Vector2(5, 0), 8.4, 8, skin)
+			ellipse(ci, Vector2(2, 0), 10.4, 10, Color("c79a3e"))
+			for y: float in [-3.4, 0.0, 3.4]:
+				ci.draw_line(Vector2(-6.5, y), Vector2(10, y * 0.9), Color(0.25, 0.17, 0.04, 0.4), 1.2)
+			shape(ci, PackedVector2Array([Vector2(10.4, -6), Vector2(13.4, -4), Vector2(13.4, 4), Vector2(10.4, 6)]), GUNMETAL, 0.9)
 		"medic":
-			ellipse(ci, Vector2(4, 0), 11, 11, skin)
-			ellipse(ci, Vector2(-1, 0), 10.5, 11.5, Color("5b4636"), 1.0)
-			ring(ci, Vector2(12, -5), 3.4, INK, 1.8)
-			ring(ci, Vector2(12, 5), 3.4, INK, 1.8)
+			ellipse(ci, Vector2(4, 0), 8.6, 8.4, skin)
+			ellipse(ci, Vector2(0.5, 0), 8.2, 8.8, Color("40342c"), 0.8)
+			for y: float in [-3.8, 3.8]:
+				ellipse(ci, Vector2(11, y), 1.6, 2.6, Color("cdd8da"), 0.9)
 		"sniper":
-			ellipse(ci, Vector2(8, 0), 9, 9, skin)
-			ellipse(ci, Vector2(1, 0), 16, 18, Color("8f6a3d"))
-			ellipse(ci, Vector2(-1, 0), 9, 10, Color("a87f4c"), 2.0)
-			ci.draw_line(Vector2(7, -8), Vector2(7, 8), dark, 3.0)
+			ellipse(ci, Vector2(6, 0), 7.6, 7.4, skin)
+			ellipse(ci, Vector2(1.5, 0), 13, 14.5, Color("775637"))
+			ellipse(ci, Vector2(0, 0), 7.6, 8.2, Color("8a6643"), 0.9)
+			ci.draw_arc(Vector2(0, 0), 8.2, -1.2, 1.2, 12, edge(LEATHER), 2.2, true)
 		"spy":
-			ellipse(ci, Vector2(3, 0), 11.5, 11.5, dark)
-			ellipse(ci, Vector2(10, 0), 3.5, 7, skin, 0.0)
-			ci.draw_line(Vector2(14, 3), Vector2(23, 6), CREAM, 2.5)
-			ci.draw_circle(Vector2(23, 6), 2.2, Color("ff8a2b"))
-	ci.draw_set_transform_matrix(Transform2D.IDENTITY)
+			ellipse(ci, Vector2(3, 0), 8.8, 8.4, dark)
+			ellipse(ci, Vector2(9, 0), 2.4, 5.2, skin, 0.0)
+			ci.draw_line(Vector2(-4, 0), Vector2(6, 0), Color(0, 0, 0, 0.3), 1.0)
+			ci.draw_line(Vector2(11, 2.5), Vector2(18, 4.5), CREAM, 1.7)
+			ci.draw_circle(Vector2(18.4, 4.6), 1.3, Color("f08a3c"))
+	unturn(ci)
+
+
+## Two arms from the shoulders to the hands. Hands are drawn later, on top of the weapon.
+static func _arms(ci: CanvasItem, look: Dictionary, right: Vector2, left: Vector2, sleeve: Color, skin: Color) -> void:
+	var y: float = COATS[look.cls].y - 4.0
+	var w := 5.6 if look.cls != "heavy" else 7.0
+	var bare: bool = look.cls in ["scout", "heavy", "sniper", "engineer"]
+	for q: Array in [[Vector2(-1, y), right, 5.0], [Vector2(-1, -y), left, -3.0]]:
+		var a: Vector2 = q[0]
+		var b: Vector2 = q[1]
+		var elbow := a.lerp(b, 0.48) + Vector2(0, q[2])
+		limb(ci, elbow, b, w * 0.74, skin if bare else sleeve.darkened(0.08))
+		limb(ci, a, elbow, w, sleeve)
 
 
 static func _hand(ci: CanvasItem, p: Vector2, col: Color) -> void:
-	ellipse(ci, p, 5.2, 5.2, col, 2.2)
+	ellipse(ci, p, 4.0, 3.7, col, 1.0)
 
 
-static func _weapon(ci: CanvasItem, base: Transform2D, look: Dictionary, team: int, skin: Color) -> void:
+static func _weapon(ci: CanvasItem, base: Transform2D, look: Dictionary, team: int, skin: Color, sleeve: Color) -> void:
 	var id: String = look.items[0]
 	var glove := skin
 	match look.cls:
-		"pyro", "demoman": glove = INK.lightened(0.15) if look.cls == "pyro" else Color("7a4a30")
-		"medic": glove = Color("a83a32")
-		"engineer": glove = GOLD.darkened(0.1)
-		"spy": glove = INK
+		"pyro", "spy": glove = Color("26272a")
+		"medic": glove = Color("8d3a33")
+		"engineer": glove = Color("a9843c")
+		"soldier": glove = LEATHER
 	var swing: float = look.get("swing", 0.0)   # 1 -> 0 during a hit
 	if look.cls == "spy" and swing > 0.0:
-		ci.draw_set_transform_matrix(base * Transform2D(lerpf(0.7, -0.5, swing), Vector2(6, 6)))
-		box(ci, 16, -2, 20, 4, CREAM, 2.0)
+		turn(ci, base * Transform2D(lerpf(0.7, -0.5, swing), Vector2(6, 6)))
+		limb(ci, Vector2(-6, 6), Vector2(12, 0), 4.2, sleeve.darkened(0.3))
+		shape(ci, PackedVector2Array([Vector2(16, -1.8), Vector2(30, -1.6), Vector2(36, 0), Vector2(30, 1.6), Vector2(16, 1.8)]), Color("c9cfd2"), 0.9)
 		_hand(ci, Vector2(14, 0), glove)
 		return
 	if id == "eyelander":
 		if look.items[1] == "targe":
-			ellipse(ci, Vector2(14, -14), 8, 14, WOOD)
-			ellipse(ci, Vector2(16, -14), 3.5, 4, GOLD, 1.5)
-		ci.draw_set_transform_matrix(base * Transform2D(lerpf(1.1, -1.0, swing) if swing > 0.0 else 0.55, Vector2(6, 8)))
-		box(ci, 18, -3.5, 48, 7, Color("cfd8dc"))
-		ci.draw_line(Vector2(20, 0), Vector2(64, 0), STEEL, 1.5)
-		box(ci, 14, -9, 5, 18, GOLD, 2.0)
+			limb(ci, Vector2(-1, -18), Vector2(12, -14), 5.4, sleeve)
+			ellipse(ci, Vector2(14, -14), 5.5, 14, WOOD)
+			ci.draw_arc(Vector2(14, -14), 9, -1.0, 1.0, 10, Color("a88a4e"), 1.4, true)
+			ellipse(ci, Vector2(16, -14), 2.6, 3.4, Color("a88a4e"), 0.8)
+		else:
+			limb(ci, Vector2(-1, -18), Vector2(8, -19), 5.4, sleeve)
+			_hand(ci, Vector2(13, -18), glove)
+		turn(ci, base * Transform2D(lerpf(1.1, -1.0, swing) if swing > 0.0 else 0.55, Vector2(6, 8)))
+		limb(ci, Vector2(-7, 6), Vector2(8, 0), 5.0, sleeve)
+		shape(ci, PackedVector2Array([Vector2(18, -3.2), Vector2(58, -2.8), Vector2(66, 0), Vector2(58, 2.8), Vector2(18, 3.2)]), Color("b7bec2"))
+		ci.draw_line(Vector2(19, 0), Vector2(58, 0), Color(1, 1, 1, 0.5), 1.0)
+		limb(ci, Vector2(6, 0), Vector2(16, 0), 2.0, LEATHER, 0.9)
+		plate(ci, 15, -8, 4, 16, 1.2, Color("a88a4e"))
 		_hand(ci, Vector2(10, 0), glove)
 		return
+	var right := Vector2(12, 9)
+	var left := Vector2(24, 5)
+	match id:
+		"revolver", "ambassador": right = Vector2(15, 7); left = Vector2(8, -15)
+		"huntsman": right = Vector2(21 - look.get("charge", 0.0) * 12.0, 4); left = Vector2(34, 3)
+		"minigun", "tomislav": right = Vector2(8, 17); left = Vector2(26, 3)
+		"rifle": left = Vector2(28, 6)
+		"rocket", "directhit": left = Vector2(23, 7)
+	_arms(ci, look, right, left, sleeve if look.cls != "spy" else sleeve.darkened(0.3), skin)
 	match id:
 		"scattergun":
-			box(ci, 10, 2, 26, 9, STEEL_DARK)
-			box(ci, 14, 1, 9, 11, WOOD, 1.5)
+			box(ci, 14, 3.5, 24, 3, GUNMETAL)
+			box(ci, 14, 7.0, 24, 3, GUNMETAL)
+			plate(ci, 17, 3, 9, 8, 1.5, WOOD)
+			shape(ci, PackedVector2Array([Vector2(2, 6), Vector2(14, 3.5), Vector2(14, 10), Vector2(2, 11)]), WOOD)
 		"fan":
-			box(ci, 10, 0, 20, 5, STEEL_DARK)
-			box(ci, 10, 7, 20, 5, STEEL_DARK)
-			box(ci, 8, 1, 7, 10, TEAM_LIGHT[team], 1.5)
+			box(ci, 12, 1.5, 21, 3.6, STEEL_DARK)
+			box(ci, 12, 7.5, 21, 3.6, STEEL_DARK)
+			plate(ci, 8, 2, 8, 9, 1.5, TEAM_LIGHT[team].darkened(0.2))
 		"rocket":
-			box(ci, -10, 8, 50, 11, Color("6d7355"))
-			box(ci, 34, 6, 9, 15, STEEL_DARK)
+			box(ci, -14, 9, 52, 8, Color("4f5640"))
+			shape(ci, PackedVector2Array([Vector2(-20, 7), Vector2(-13, 9), Vector2(-13, 17), Vector2(-20, 19)]), GUNMETAL)
+			plate(ci, 32, 7, 10, 12, 2, GUNMETAL)
+			box(ci, 4, 8.4, 4, 9.2, STEEL_DARK, 0.7)
+			plate(ci, 14, 5.4, 9, 4, 1, GUNMETAL, 0.8)
 		"directhit":
-			box(ci, -10, 9, 56, 8, CREAM.darkened(0.15))
-			box(ci, 38, 7, 10, 12, TEAM_DARK[team])
+			box(ci, -14, 10, 60, 6, Color("8d8878"))
+			box(ci, 6, 9.4, 12, 7.2, TEAM_DARK[team], 0.7)
+			plate(ci, 40, 8, 9, 10, 2, GUNMETAL)
+			plate(ci, 12, 5.6, 16, 3.6, 1, GUNMETAL, 0.8)
 		"flamethrower", "backburner":
-			box(ci, 6, 4, 34, 7, STEEL if id == "flamethrower" else TEAM_LIGHT[team])
-			box(ci, 36, 2, 7, 11, STEEL_DARK)
-			ci.draw_circle(Vector2(47, 7.5), 4.0, Color("ffb23e"))
+			var tube := STEEL if id == "flamethrower" else TEAM[team].darkened(0.1)
+			limb(ci, Vector2(6, 11), Vector2(20, 11), 3.2, tube)
+			box(ci, 8, 5, 32, 4, STEEL_DARK)
+			shape(ci, PackedVector2Array([Vector2(37, 4.5), Vector2(45, 2.5), Vector2(45, 11.5), Vector2(37, 9.5)]), GUNMETAL)
+			ci.draw_circle(Vector2(47, 7), 1.8, Color("6fb0e6"))
 		"sticky":
-			box(ci, 8, 3, 28, 9, STEEL_DARK)
-			ellipse(ci, Vector2(18, 7), 8, 8, Color("77804f"))
+			box(ci, 14, 4, 24, 6, GUNMETAL)
+			ellipse(ci, Vector2(18, 7), 7, 7, Color("5a6047"))
+			for i in 6:
+				ci.draw_circle(Vector2(18, 7) + Vector2.from_angle(TAU * i / 6.0) * 4.4, 1.2, edge(Color("5a6047")))
+			box(ci, 35, 3, 4, 8, STEEL_DARK)
 		"minigun", "tomislav":
-			var c := STEEL_DARK if id == "minigun" else Color("7c6a44")
-			box(ci, 6, 3, 16, 18, c)
-			var turn: float = look.get("spin_angle", 0.0)
-			for i in 3:
-				var y := 12.0 + sin(turn + TAU * i / 3.0) * 6.0
-				box(ci, 22, y - 2, 28 if id == "minigun" else 34, 4, STEEL, 1.8)
-			box(ci, 44, 3, 5, 18, c, 2.0)
+			var c := STEEL_DARK if id == "minigun" else Color("6d5d40")
+			var turn_angle: float = look.get("spin_angle", 0.0)
+			var long := 27.0 if id == "minigun" else 34.0
+			var order: Array[Vector2] = []
+			for i in 6:
+				var a := turn_angle + TAU * i / 6.0
+				order.append(Vector2(sin(a), cos(a)))
+			order.sort_custom(func(p: Vector2, q: Vector2) -> bool: return p.y < q.y)
+			for q in order:
+				box(ci, 24, 11 + q.x * 6.0 - 1.4, long, 2.8, STEEL.darkened(0.25 - q.y * 0.2), 0.7)
+			plate(ci, 6, 2, 19, 18, 4, c)
+			ellipse(ci, Vector2(14, 11), 5, 6, GUNMETAL, 0.8)
+			plate(ci, 40, 3, 5, 16, 1.5, c)
+			limb(ci, Vector2(10, 18), Vector2(10, 25), 4.5, Color("4f5640"))
 		"shotgun", "frontier":
-			box(ci, 8, 3, 32, 7, STEEL_DARK)
-			box(ci, 18, 2, 10, 9, WOOD if id == "shotgun" else GOLD, 1.5)
+			box(ci, 14, 4.5, 28, 3, GUNMETAL)
+			box(ci, 14, 8, 22, 2.6, STEEL_DARK)
+			plate(ci, 21, 4, 9, 7.6, 1.5, WOOD if id == "shotgun" else Color("b08a4a"))
+			shape(ci, PackedVector2Array([Vector2(1, 6), Vector2(14, 4.5), Vector2(14, 10.5), Vector2(1, 12)]), WOOD)
 		"syringe":
-			box(ci, 8, 3, 24, 8, CREAM)
-			ellipse(ci, Vector2(15, 7), 5.5, 8, GREEN, 2.0)
+			plate(ci, 8, 4, 16, 7, 2, STEEL)
+			box(ci, 24, 6, 11, 2.6, STEEL_DARK)
+			ellipse(ci, Vector2(16, 7), 4.2, 7, Color("7f9f68"))
 		"crossbow":
-			box(ci, 8, 4, 28, 6, WOOD)
-			ci.draw_arc(Vector2(20, 7), 15, -1.1, 1.1, 12, INK, 6.0)
-			ci.draw_arc(Vector2(20, 7), 15, -1.1, 1.1, 12, CREAM, 2.5)
+			box(ci, 4, 5, 32, 4.4, WOOD)
+			ci.draw_arc(Vector2(17, 7), 16, -1.1, 1.1, 14, edge(STEEL), 4.4, true)
+			ci.draw_arc(Vector2(17, 7), 16, -1.1, 1.1, 14, STEEL, 2.4, true)
+			var tip := Vector2.from_angle(1.1) * 16.0
+			ci.draw_line(Vector2(17 + tip.x, 7 - tip.y), Vector2(14, 7), CREAM, 0.8)
+			ci.draw_line(Vector2(17 + tip.x, 7 + tip.y), Vector2(14, 7), CREAM, 0.8)
 		"rifle":
-			box(ci, 2, 4, 58, 5, STEEL_DARK)
-			box(ci, 2, 3, 20, 7, WOOD, 1.5)
-			box(ci, 20, 1, 14, 4, INK, 1.0)
+			box(ci, 20, 5.6, 42, 2.4, GUNMETAL, 1.0)
+			shape(ci, PackedVector2Array([Vector2(-4, 4), Vector2(10, 5), Vector2(32, 5), Vector2(32, 9), Vector2(10, 9.5), Vector2(-4, 11)]), WOOD)
+			limb(ci, Vector2(10, 3.4), Vector2(23, 3.4), 1.9, GUNMETAL, 0.8)
+			ci.draw_circle(Vector2(24.4, 3.4), 1.2, TEAM_LIGHT[team])
 		"huntsman":
 			var pull: float = look.get("charge", 0.0) * 12.0
-			ci.draw_arc(Vector2(12, 4), 24, -1.05, 1.05, 16, INK, 7.0)
-			ci.draw_arc(Vector2(12, 4), 24, -1.05, 1.05, 16, WOOD.lightened(0.15), 3.5)
-			ci.draw_polyline(PackedVector2Array([Vector2(24, -17), Vector2(22 - pull, 4), Vector2(24, 25)]), CREAM, 1.5)
-			ci.draw_line(Vector2(20 - pull, 4), Vector2(46 - pull, 4), CREAM, 3.0)
-		"revolver":
-			box(ci, 14, 4, 18, 5, STEEL)
-			ellipse(ci, Vector2(17, 7), 4.5, 4.5, STEEL_DARK, 1.5)
-		"ambassador":
-			box(ci, 14, 4, 25, 5, GOLD)
-			ellipse(ci, Vector2(17, 7), 4.5, 4.5, STEEL_DARK, 1.5)
+			ci.draw_arc(Vector2(12, 4), 24, -1.05, 1.05, 20, edge(WOOD), 5.2, true)
+			ci.draw_arc(Vector2(12, 4), 24, -1.05, 1.05, 20, WOOD.lightened(0.12), 3.0, true)
+			ci.draw_polyline(PackedVector2Array([Vector2(24, -17), Vector2(21 - pull, 4), Vector2(24, 25)]), Color(CREAM, 0.8), 1.0)
+			ci.draw_line(Vector2(20 - pull, 4), Vector2(46 - pull, 4), CREAM.darkened(0.15), 1.8)
+			shape(ci, PackedVector2Array([Vector2(45 - pull, 1.6), Vector2(51 - pull, 4), Vector2(45 - pull, 6.4)]), STEEL, 0.7)
+		"revolver", "ambassador":
+			var metal := STEEL if id == "revolver" else Color("b59a63")
+			box(ci, 18, 5, 15 if id == "revolver" else 22, 3, metal, 1.0)
+			ellipse(ci, Vector2(20, 6.5), 3.6, 3.4, STEEL_DARK, 0.9)
 	if look.get("crit", false):
-		ci.draw_circle(Vector2(38, 8), 13, Color(TEAM_LIGHT[team], 0.45))
-	_hand(ci, Vector2(12, 10), glove)
-	if id not in ["revolver", "ambassador"]:
-		_hand(ci, Vector2(24, 3 if id not in ["rocket", "directhit", "minigun", "tomislav"] else 5), glove)
+		glow(ci, Vector2(36, 8), 26, 18, Color(TEAM_LIGHT[team], 0.75))
+	_hand(ci, right, glove)
+	_hand(ci, left, glove)
 
 
 # --- robots, boss, buildings ------------------------------------------------
 
+static func _white(col: Color, u: Unit) -> Color:
+	return col if u.hit_flash <= 0.0 else col.lerp(Color.WHITE, 0.55)
+
+
 static func robot(ci: CanvasItem, pos: Vector2, angle: float, u: Unit, walk: float) -> void:
 	var s := u.radius / 19.0
-	var coat := TEAM[u.team] if u.hit_flash <= 0.0 else Color.WHITE
-	ci.draw_set_transform(pos, angle, Vector2(s, s))
-	var step := sin(walk) * 4.0
-	box(ci, -6 + step, -15, 12, 6, STEEL_DARK, 2.0)
-	box(ci, -6 - step, 9, 12, 6, STEEL_DARK, 2.0)
-	box(ci, -12, -12, 22, 24, STEEL if u.hit_flash <= 0.0 else Color.WHITE)
-	ci.draw_rect(Rect2(-12, -12, 7, 24), coat)
+	var coat := _white(TEAM[u.team], u)
+	var metal := _white(STEEL, u)
+	turn(ci, Transform2D(angle, Vector2(s, s), 0.0, pos))
+	var step := sin(walk) * 5.0
+	plate(ci, -8 + step, -16, 16, 7, 1.5, GUNMETAL, 1.0)
+	plate(ci, -8 - step, 9, 16, 7, 1.5, GUNMETAL, 1.0)
+	plate(ci, -12, -12, 21, 24, 4, metal)
+	plate(ci, -13, -9, 8, 18, 2, coat, 0.9)
+	for y: float in [-8.0, 8.0]:
+		ci.draw_circle(Vector2(5, y), 1.0, edge(metal))
 	if u.sub == "ranged":
-		box(ci, 8, 4, 18, 5, STEEL_DARK, 2.0)
+		limb(ci, Vector2(2, 11), Vector2(12, 8), 2.6, STEEL_DARK, 0.9)
+		box(ci, 9, 5.5, 17, 3.6, GUNMETAL, 1.0)
 	else:
-		box(ci, 8, -14, 9, 5, STEEL_DARK, 2.0)
-		box(ci, 8, 9, 9, 5, STEEL_DARK, 2.0)
+		for y: float in [-1.0, 1.0]:
+			limb(ci, Vector2(0, 12 * y), Vector2(13, 11 * y), 2.6, STEEL_DARK, 0.9)
+			plate(ci, 12, 11 * y - 3, 6, 6, 1.5, metal, 0.9)
 	if u.sub == "giant":
-		box(ci, -9, -6, 6, 12, GOLD, 1.5)
-	ellipse(ci, Vector2(1, 0), 8, 8, coat, 2.0)
-	ci.draw_line(Vector2(6, -4), Vector2(6, 4), Color("ffe27a"), 3.5)
-	ci.draw_set_transform_matrix(Transform2D.IDENTITY)
+		for y: float in [-9.0, 5.0]:
+			plate(ci, -8, y, 9, 4, 1, Color("b08a4a"), 0.7)
+	plate(ci, -5, -6.5, 14, 13, 4, coat.darkened(0.12), 1.0)
+	ci.draw_line(Vector2(7, -3.6), Vector2(7, 3.6), Color("f3cf7a"), 2.0)
+	glow(ci, Vector2(8, 0), 7, 8, Color(1.0, 0.8, 0.4, 0.45))
+	unturn(ci)
 
 
 static func boss(ci: CanvasItem, pos: Vector2, angle: float, u: Unit, time: float) -> void:
-	var c := TEAM[2] if u.hit_flash <= 0.0 else TEAM_LIGHT[2]
+	var shell := _white(Color("55525c"), u)
+	var trim := _white(TEAM[2], u)
 	var awake := u.target != null
-	ci.draw_set_transform(pos, angle, Vector2.ONE * (1.0 + sin(time * 2.0) * 0.015))
-	box(ci, -30, -72, 46, 26, STEEL_DARK, 4.0)
-	box(ci, -30, 46, 46, 26, STEEL_DARK, 4.0)
-	for y: float in [-59.0, 59.0]:
-		box(ci, 10, y - 8, 42, 16, STEEL, 4.0)
-		ellipse(ci, Vector2(52, y), 5, 9, INK, 0.0)
-	ellipse(ci, Vector2(-4, 0), 46, 54, c, 4.0)
-	ellipse(ci, Vector2(-14, 0), 26, 36, TEAM_DARK[2], 0.0)
+	turn(ci, Transform2D(angle, Vector2.ONE, 0.0, pos))
+	for y: float in [-1.0, 1.0]:
+		plate(ci, -34, 58 * y - 13, 56, 26, 6, GUNMETAL, 1.8)                   # tracks
+		for i in 7:
+			ci.draw_line(Vector2(-29 + i * 8, 58 * y - 11), Vector2(-29 + i * 8, 58 * y + 11), Color(0, 0, 0, 0.35), 2.0)
+		box(ci, 6, 58 * y - 6, 46, 12, STEEL_DARK, 1.5)
+		plate(ci, 44, 58 * y - 8, 11, 16, 3, GUNMETAL, 1.5)
+		plate(ci, -14, 58 * y - 10, 26, 20, 5, trim, 1.5)
+	ellipse(ci, Vector2(-4, 0), 44, 51, shell, 1.8)
+	ci.draw_arc(Vector2(-4, 0), 40, 0, TAU, 48, Color(0, 0, 0, 0.25), 2.0, true)
+	for i in 12:
+		ci.draw_circle(Vector2(-4, 0) + Vector2.from_angle(TAU * i / 12.0) * Vector2(39, 46), 1.9, edge(shell))
+	plate(ci, -36, -22, 28, 44, 7, trim, 1.4)
+	for i in 4:
+		ci.draw_line(Vector2(-31, -13 + i * 9), Vector2(-14, -13 + i * 9), edge(trim), 2.6)
+	ellipse(ci, Vector2(14, 0), 25, 25, GUNMETAL, 1.8)
+	ellipse(ci, Vector2(18, 0), 18, 19, STEEL, 1.2)
+	ellipse(ci, Vector2(22, 0), 12, 14, Color("e0a640") if awake else Color("4a4030"), 1.4)
+	if awake:
+		flat(ci, Vector2(26, 0), 3.4, 8, INK)
+		glow(ci, Vector2(24, 0), 34, 34, Color(1.0, 0.72, 0.3, 0.35 + 0.1 * sin(time * 5.0)))
+	unturn(ci)
+
+
+static func _octagon(ci: CanvasItem, c: Vector2, r: float, col: Color, ink := 1.6) -> void:
+	var pts := PackedVector2Array()
 	for i in 8:
-		var a := TAU * i / 8.0
-		ci.draw_circle(Vector2(-4 + cos(a) * 38, sin(a) * 45), 3.5, INK)
-	ellipse(ci, Vector2(14, 0), 26, 26, STEEL, 4.0)
-	ellipse(ci, Vector2(22, 0), 14, 16, Color("ffd34d") if awake else Color("6d5a2b"), 3.0)
-	ellipse(ci, Vector2(27, 0), 5, 9, INK if awake else Color("4a3d1e"), 0.0)
-	ci.draw_set_transform_matrix(Transform2D.IDENTITY)
+		pts.append(c + Vector2.from_angle(TAU * (i + 0.5) / 8.0) * r)
+	shape(ci, pts, col, ink)
 
 
 static func tower(ci: CanvasItem, pos: Vector2, angle: float, u: Unit, open: bool, time: float) -> void:
-	var c := TEAM[u.team] if u.hit_flash <= 0.0 else TEAM_LIGHT[u.team]
-	ellipse(ci, pos + Vector2(0, 8), 54, 50, STEEL_DARK, 4.0)
-	ellipse(ci, pos, 52, 48, STEEL, 0.0)
+	var c := _white(TEAM[u.team], u)
+	glow(ci, pos + Vector2(20, 26), 88, 78, Color(0, 0, 0, 0.55))
+	_octagon(ci, pos + Vector2(0, 7), 56, Color("4b4a48"))
+	_octagon(ci, pos, 54, Color("77756f"), 0.0)
+	_octagon(ci, pos, 43, Color("5f5e5a"), 0.8)
 	for i in 8:
-		var a := TAU * (i + 0.5) / 8.0
-		ci.draw_circle(pos + Vector2(cos(a) * 44, sin(a) * 40), 3.5, STEEL_DARK)
-	ellipse(ci, pos + Vector2(0, -6), 36, 34, TEAM_DARK[u.team], 3.0)
-	ci.draw_set_transform(pos + Vector2(0, -14), angle, Vector2.ONE)
-	box(ci, 8, -16, 44, 10, STEEL_DARK, 3.0)
-	box(ci, 8, 6, 44, 10, STEEL_DARK, 3.0)
-	ellipse(ci, Vector2.ZERO, 25, 25, c, 3.5)
-	ellipse(ci, Vector2(-5, 0), 12, 14, TEAM_LIGHT[u.team], 0.0)
-	ci.draw_set_transform_matrix(Transform2D.IDENTITY)
+		ci.draw_circle(pos + Vector2.from_angle(TAU * (i + 0.5) / 8.0) * 48, 2.2, Color("2e2e2e"))
+	_octagon(ci, pos + Vector2(0, -4), 34, TEAM_DARK[u.team])
+	turn(ci, Transform2D(angle, pos + Vector2(0, -12)))
+	for y: float in [-11.0, 11.0]:
+		box(ci, 10, y - 3.6, 44, 7.2, GUNMETAL, 1.3)
+		plate(ci, 44, y - 5.4, 12, 10.8, 2.5, STEEL_DARK, 1.2)
+		ci.draw_line(Vector2(14, y - 1.4), Vector2(42, y - 1.4), Color(1, 1, 1, 0.12), 1.2)
+	plate(ci, -25, -22, 44, 44, 11, c, 1.6)
+	plate(ci, -20, -11, 18, 22, 4, STEEL_DARK, 1.0)
+	for i in 3:
+		ci.draw_line(Vector2(-17, -5 + i * 5), Vector2(-5, -5 + i * 5), INK, 1.8)
+	ellipse(ci, Vector2(8, 0), 5.5, 6, Color("20262a"), 1.2)
+	ci.draw_circle(Vector2(8.5, 0), 2.4, TEAM_LIGHT[u.team])
+	unturn(ci)
 	_armor(ci, pos, 68.0, u, open, time)
 
 
 static func core(ci: CanvasItem, pos: Vector2, u: Unit, open: bool, time: float) -> void:
-	ellipse(ci, pos + Vector2(0, 12), 96, 88, STEEL_DARK, 5.0)
-	ellipse(ci, pos, 94, 86, STEEL, 0.0)
-	for i in 6:
-		var a := TAU * i / 6.0 + time * 0.25
-		var p := pos + Vector2(cos(a) * 74, sin(a) * 66)
-		ellipse(ci, p, 11, 11, TEAM_DARK[u.team], 3.0)
-	ellipse(ci, pos + Vector2(0, -8), 58, 54, TEAM_DARK[u.team], 4.0)
-	var pulse := 0.5 + 0.5 * sin(time * 3.0)
-	ellipse(ci, pos + Vector2(0, -12), 40, 38, TEAM[u.team] if u.hit_flash <= 0.0 else TEAM_LIGHT[u.team], 3.0)
-	ellipse(ci, pos + Vector2(0, -14), 20 + pulse * 5, 19 + pulse * 5, TEAM_LIGHT[u.team], 0.0)
+	var c := _white(TEAM[u.team], u)
+	glow(ci, pos + Vector2(26, 34), 150, 136, Color(0, 0, 0, 0.55))
+	_octagon(ci, pos + Vector2(0, 10), 98, Color("454543"), 2.0)
+	_octagon(ci, pos, 96, Color("73716b"), 0.0)
+	_octagon(ci, pos, 80, Color("55544f"), 1.0)
+	for i in 8:
+		var a := TAU * i / 8.0
+		turn(ci, Transform2D(a, pos))
+		plate(ci, 62, -11, 22, 22, 4, c if i % 2 == 0 else STEEL_DARK, 1.2)
+		ci.draw_line(Vector2(66, -5), Vector2(66, 5), Color(0, 0, 0, 0.4), 2.0)
+		limb(ci, Vector2(44, 0), Vector2(62, 0), 4.0, STEEL, 1.0)
+	unturn(ci)
+	ellipse(ci, pos + Vector2(0, -6), 52, 50, GUNMETAL, 1.8)
+	ellipse(ci, pos + Vector2(0, -9), 42, 40, STEEL, 1.2)
+	ellipse(ci, pos + Vector2(0, -10), 32, 30, TEAM_DARK[u.team], 1.4)
+	var pulse := 0.5 + 0.5 * sin(time * 2.2)
+	flat(ci, pos + Vector2(0, -10), 19, 18, c.lerp(TEAM_LIGHT[u.team], 0.3 + 0.5 * pulse))
+	glow(ci, pos + Vector2(0, -10), 78, 74, Color(TEAM_LIGHT[u.team], 0.3 + 0.18 * pulse))
+	for i in 3:
+		var a := TAU * i / 3.0 + time * 0.5
+		ci.draw_arc(pos + Vector2(0, -10), 26, a, a + 1.3, 12, Color(TEAM_LIGHT[u.team], 0.75), 2.0, true)
 	_armor(ci, pos, 112.0, u, open, time)
 
 
-## Lock = cannot be hurt yet. Shield ring = strong armor until friendly robots are close.
+## Lock = cannot be hurt yet. Broken ring = strong armor until friendly robots are close.
 static func _armor(ci: CanvasItem, pos: Vector2, r: float, u: Unit, open: bool, time: float) -> void:
 	if not open:
 		var p := pos + Vector2(0, -8)
-		ci.draw_arc(p + Vector2(0, -9), 9, PI, TAU, 16, INK, 9.0)
-		ci.draw_arc(p + Vector2(0, -9), 9, PI, TAU, 16, CREAM, 4.0)
-		box(ci, p.x - 13, p.y - 8, 26, 20, CREAM, 3.0)
-		ci.draw_circle(p + Vector2(0, 2), 3.5, INK)
+		_octagon(ci, p, 19, Color("1f2022"), 1.0)
+		ci.draw_arc(p + Vector2(0, -3), 5, PI, TAU, 14, CREAM, 2.2, true)
+		ci.draw_rect(Rect2(p.x - 7, p.y - 3, 14, 10), CREAM)
+		ci.draw_rect(Rect2(p.x - 1, p.y, 2, 4), INK)
 	elif u.cover == 0:
-		for i in 6:
-			var a := TAU * i / 6.0 + time * 0.4
-			ci.draw_arc(pos, r, a, a + 0.7, 10, Color(CREAM, 0.55), 4.0, true)
+		for i in 4:
+			var a := TAU * i / 4.0 + time * 0.25
+			ci.draw_arc(pos, r, a, a + 1.1, 20, Color(CREAM, 0.4), 1.8, true)
 
 
 static func building(ci: CanvasItem, pos: Vector2, angle: float, u: Unit, time: float) -> void:
-	var c := TEAM[u.team] if u.hit_flash <= 0.0 else TEAM_LIGHT[u.team]
+	var c := _white(TEAM[u.team], u)
+	glow(ci, pos + Vector2(8, 12), 42, 34, Color(0, 0, 0, 0.5))
 	if u.build_t > 0.0:
 		var part := 1.0 - u.build_t / u.build_total
-		box(ci, pos.x - 20, pos.y - 16, 40, 32, WOOD, 3.0)
-		ci.draw_rect(Rect2(pos.x - 20, pos.y - 16, 40, 8), TEAM[u.team])
-		ci.draw_arc(pos, 32, -PI * 0.5, -PI * 0.5 + TAU * part, 24, GOLD, 5.0)
+		plate(ci, pos.x - 20, pos.y - 16, 40, 32, 3, c)
+		plate(ci, pos.x - 15, pos.y - 11, 30, 22, 2, c.darkened(0.2), 0.8)
+		ci.draw_rect(Rect2(pos.x - 5, pos.y - 15, 10, 3), STEEL)
+		ci.draw_arc(pos, 32, 0, TAU, 32, Color(0, 0, 0, 0.45), 4.0, true)
+		ci.draw_arc(pos, 32, -PI * 0.5, -PI * 0.5 + TAU * part, 32, CREAM, 2.4, true)
 		return
 	match u.kind:
 		Unit.Kind.SENTRY:
 			var s := 0.8 if u.sub == "mini" else 1.1
 			for i in 3:
 				var a := TAU * i / 3.0 + 0.5
-				ci.draw_line(pos, pos + Vector2.from_angle(a) * 28 * s, INK, 9.0)
-				ci.draw_line(pos, pos + Vector2.from_angle(a) * 27 * s, STEEL, 4.5)
-			ci.draw_set_transform(pos + Vector2(0, -5), angle, Vector2(s, s))
-			box(ci, 6, -11, 26, 6, STEEL_DARK)
-			box(ci, 6, 5, 26, 6, STEEL_DARK)
-			box(ci, -14, -12, 24, 24, c)
+				limb(ci, pos, pos + Vector2.from_angle(a) * 25 * s, 2.6 * s, STEEL_DARK)
+				ellipse(ci, pos + Vector2.from_angle(a) * 26 * s, 4.6 * s, 4 * s, GUNMETAL, 1.0)
+			turn(ci, Transform2D(angle, Vector2(s, s), 0.0, pos + Vector2(0, -5)))
+			for y: float in [-8.0, 8.0]:
+				box(ci, 6, y - 2.2, 27, 4.4, GUNMETAL, 1.0)
+				box(ci, 28, y - 3, 6, 6, STEEL_DARK, 0.9)
+			plate(ci, -15, -12, 25, 24, 4, c)
 			if u.sub == "mini":
-				ellipse(ci, Vector2(-3, 0), 6, 6, GOLD if fmod(time, 0.5) < 0.25 else CREAM, 2.0)
+				ellipse(ci, Vector2(-4, 0), 4.4, 4.4, GOLD if fmod(time, 0.8) < 0.4 else GOLD.darkened(0.5), 1.0)
 			else:
-				box(ci, -8, -7, 10, 14, STEEL, 1.5)
-			ci.draw_set_transform_matrix(Transform2D.IDENTITY)
+				plate(ci, -12, -7, 12, 14, 2, STEEL, 0.9)
+			ci.draw_circle(Vector2(6, 0), 2.4, Color("f3cf7a"))
+			unturn(ci)
 			if u.ammo < 1.0:
-				text(ci, pos + Vector2(0, -46), "NO AMMO", 16, GOLD, 1, 5)
+				label(ci, pos + Vector2(0, -60), "No ammo", 15, GOLD, 1, 4)
 		Unit.Kind.DISPENSER:
-			box(ci, pos.x - 17, pos.y - 26, 34, 42, c, 3.0)
-			box(ci, pos.x - 11, pos.y - 20, 22, 14, Color("1f3327"), 2.0)
-			ci.draw_rect(Rect2(pos.x - 8, pos.y - 15, 16 * (0.6 + 0.4 * sin(time * 2.0)), 4), GREEN)
-			ci.draw_rect(Rect2(pos.x - 3, pos.y - 1, 6, 14), CREAM)
-			ci.draw_rect(Rect2(pos.x - 7, pos.y + 3, 14, 6), CREAM)
+			plate(ci, pos.x - 18, pos.y - 27, 36, 44, 4, c)
+			plate(ci, pos.x - 14, pos.y - 23, 28, 16, 2, STEEL_DARK, 0.9)
+			ci.draw_rect(Rect2(pos.x - 11, pos.y - 20, 22, 10), Color("172019"))
+			ci.draw_rect(Rect2(pos.x - 9, pos.y - 16, 18 * (0.6 + 0.4 * sin(time * 2.0)), 2.5), GREEN)
+			ci.draw_rect(Rect2(pos.x - 2, pos.y - 2, 4, 14), CREAM)
+			ci.draw_rect(Rect2(pos.x - 7, pos.y + 3, 14, 4), CREAM)
 		Unit.Kind.TELEPORTER:
 			pad(ci, pos, u.team, time, u.atk_t <= 0.0)
 
 
 static func pad(ci: CanvasItem, pos: Vector2, team: int, time: float, ready: bool) -> void:
-	ellipse(ci, pos, 32, 27, STEEL_DARK, 3.0)
-	ellipse(ci, pos, 23, 19, TEAM_DARK[team], 0.0)
+	_octagon(ci, pos, 31, GUNMETAL, 1.4)
+	_octagon(ci, pos, 24, STEEL_DARK, 0.8)
+	ellipse(ci, pos, 16, 15, TEAM_DARK[team], 1.0)
 	if ready:
+		glow(ci, pos, 40, 38, Color(TEAM_LIGHT[team], 0.4))
 		for i in 3:
-			var a := time * 5.0 + TAU * i / 3.0
-			ci.draw_circle(pos + Vector2(cos(a) * 17, sin(a) * 14), 4.5, TEAM_LIGHT[team])
+			var a := time * 4.0 + TAU * i / 3.0
+			ci.draw_arc(pos, 19, a, a + 1.2, 10, TEAM_LIGHT[team], 2.2, true)

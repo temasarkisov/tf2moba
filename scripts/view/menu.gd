@@ -58,30 +58,44 @@ func _hot(r: Rect2) -> bool:
 	return r.has_point(mouse)
 
 
+## A tile that can be clicked. The chosen one has a team-colored background and a bright line.
+func _tile(r: Rect2, on: bool, id: String) -> void:
+	var hot := _hot(r)
+	if on:
+		Art.panel(self, r, Art.TEAM_DARK[team].lerp(Art.PANEL, 0.25), Color(Art.CREAM, 0.55))
+		draw_rect(Rect2(r.position.x, r.end.y - 4, r.size.x, 4), Art.TEAM_LIGHT[team])
+	else:
+		Art.panel(self, r, Color(1, 1, 1, 0.10 if hot else 0.045), Color(1, 1, 1, 0.28 if hot else 0.09))
+	buttons.append({"r": r, "id": id})
+
+
 func _draw() -> void:
 	buttons.clear()
 	var o := (size - Vector2(1600, 900)) * 0.5   # keeps the 1600 x 900 layout in the center
-	draw_rect(Rect2(Vector2.ZERO, size), Color("2b211d"))
-	draw_colored_polygon(PackedVector2Array([Vector2(0, 0), Vector2(size.x * 0.46, 0), Vector2(size.x * 0.34, size.y), Vector2(0, size.y)]), Art.TEAM_DARK[team].darkened(0.15))
-	draw_line(Vector2(size.x * 0.46, 0), Vector2(size.x * 0.34, size.y), Art.GOLD, 6.0)
+	draw_rect(Rect2(Vector2.ZERO, size), Color("1d1e20"))
+	Art.glow(self, Vector2(o.x + 1010, o.y + 200), 900, 620, Color(Art.TEAM[team], 0.22))
+	draw_rect(Rect2(0, 0, o.x + 620, size.y), Color(0, 0, 0, 0.26))
+	draw_rect(Rect2(0, 0, size.x, 5), Art.TEAM[team])
 
-	Art.text(self, o + Vector2(60, 66), "Change class" if in_match else "TF2 MOBA", 64, Art.CREAM, 0, 10)
-	Art.text(self, o + Vector2(62, 116), "You change at your next respawn" if in_match else "3 against 3.  Two lanes.  Count your bullets.", 23, Art.GOLD, 0, 6)
+	Art.text(self, o + Vector2(60, 66), "CHANGE CLASS" if in_match else "TF2 MOBA", 60, Art.CREAM, 0, 0, Art.BOLD)
+	Art.text(self, o + Vector2(62, 110), "You change at your next respawn" if in_match else "3 against 3. Two lanes. Limited ammo.", 21, Art.MUTED, 0, 0, Art.BODY)
 
+	var rows := ["Offense", "Defense", "Support"]
 	for i in 9:
 		var id := Defs.CLASS_ORDER[i]
-		var r := Rect2(o + Vector2(60 + (i % 3) * 170, 158 + (i / 3) * 190), Vector2(158, 178))
+		if i % 3 == 0:
+			Art.label(self, o + Vector2(61, 154 + (i / 3) * 204), rows[i / 3], 15, Art.MUTED)
+		var r := Rect2(o + Vector2(60 + (i % 3) * 168, 168 + (i / 3) * 204), Vector2(160, 166))
 		var on := id == cls
-		var hot := _hot(r)
-		Art.panel(self, r, Art.TEAM[team] if on else (Color("5d4a41") if hot else Color("463730")), Art.GOLD if on else Art.INK, 5 if on else 4, 10)
-		Art.hero(self, r.position + Vector2(76, 96), -PI * 0.5 + sin(time * 1.4 + i) * 0.1, 1.2, {"cls": id, "items": loadouts[id], "team": team})
-		Art.text(self, r.position + Vector2(79, 156), Defs.CLASSES[id].name, 24, Art.CREAM, 1, 6)
-		buttons.append({"r": r, "id": "class:" + id})
+		_tile(r, on, "class:" + id)
+		var at := r.position + Vector2(80, 76)
+		Art.glow(self, at + Vector2(9, 12), 62, 56, Color(0, 0, 0, 0.6))
+		Art.hero(self, at, -PI * 0.5, 1.4, {"cls": id, "items": loadouts[id], "team": team})
+		Art.label(self, r.position + Vector2(80, 144), Defs.CLASSES[id].name, 19, Art.CREAM if on or _hot(r) else Art.MUTED, 1)
 
-	var tips := ["Robots walk down both lanes. Help yours break the towers.", "Lose both towers in one lane and your core is open.",
-		"Bullets run out. Walk home to get more.", "Kill the boss in the middle: giant robots join you."]
+	var tips := ["Robots walk down both lanes. Help yours break the towers.", "When both towers of a lane are gone, the core can be destroyed."]
 	for i in tips.size():
-		Art.text(self, o + Vector2(62, 756 + i * 31), tips[i], 18, Color(Art.CREAM, 0.9))
+		Art.text(self, o + Vector2(62, 806 + i * 26), tips[i], 18, Art.MUTED, 0, 0, Art.BODY)
 	_draw_detail(o)
 
 
@@ -92,63 +106,62 @@ func _draw_detail(o: Vector2) -> void:
 	sample.equip(cls, items)
 	sample.max_hp = d.hp + sample.gear.get("hp", 0.0)
 	var x := o.x + 690
-	var hero_at := o + Vector2(800, 172)
-	draw_circle(hero_at + Vector2(0, 4), 80, Color(0, 0, 0, 0.25))
-	Art.hero(self, hero_at, -PI * 0.5 + sin(time * 0.9) * 0.16, 2.1, {"cls": cls, "items": items, "team": team, "walk": time * 3.0})
-	Art.text(self, Vector2(x + 235, o.y + 78), d.name, 54, Art.CREAM, 0, 10)
-	Art.text(self, Vector2(x + 237, o.y + 124), d.role, 20, Art.CREAM)
-	_stat(Vector2(x + 237, o.y + 162), "Health", sample.max_hp / 325.0, str(int(sample.max_hp)))
-	_stat(Vector2(x + 237, o.y + 192), "Speed", d.speed / 1.33, "%d%%" % roundi(d.speed * 100))
-	_stat(Vector2(x + 237, o.y + 222), "Range", sample.wpn.range / 1500.0, "%d m" % roundi(sample.wpn.range / 40.0))
+	var hero_at := o + Vector2(792, 168)
+	Art.glow(self, hero_at + Vector2(16, 24), 140, 128, Color(0, 0, 0, 0.7))
+	Art.hero(self, hero_at, -PI * 0.5 + sin(time * 0.7) * 0.10, 2.3, {"cls": cls, "items": items, "team": team})
+	Art.text(self, Vector2(x + 235, o.y + 70), d.name.to_upper(), 58, Art.CREAM, 0, 0, Art.BOLD)
+	Art.text(self, Vector2(x + 237, o.y + 114), d.role, 21, Art.MUTED, 0, 0, Art.BODY)
+	_stat(Vector2(x + 237, o.y + 156), "Health", sample.max_hp / 325.0, str(int(sample.max_hp)))
+	_stat(Vector2(x + 237, o.y + 184), "Speed", d.speed / 1.33, "%d%%" % roundi(d.speed * 100))
+	_stat(Vector2(x + 237, o.y + 212), "Range", sample.wpn.range / 1500.0, "%d m" % roundi(sample.wpn.range / 40.0))
 
 	for slot in 2:
-		var y := o.y + 268 + slot * 170
-		Art.text(self, Vector2(x, y + 8), "Main weapon" if slot == 0 else "Gear", 21, Art.GOLD)
+		var y := o.y + 276 + slot * 166
+		Art.label(self, Vector2(x, y + 8), "Main weapon" if slot == 0 else "Gear", 15, Art.MUTED)
 		for k in d.slots[slot].size():
 			var id: String = d.slots[slot][k]
 			var it: Dictionary = Defs.ITEMS[id]
-			var r := Rect2(x + k * 425, y + 28, 410, 118)
-			var on := items[slot] == id
-			Art.panel(self, r, Art.TEAM_DARK[team] if on else (Color("54433b") if _hot(r) else Color("3f322c")), Art.GOLD if on else Art.INK, 5 if on else 4, 10)
-			Art.text(self, r.position + Vector2(20, 28), it.name, 25, Art.CREAM)
-			draw_multiline_string(Art.font(), r.position + Vector2(20, 62), it.desc, HORIZONTAL_ALIGNMENT_LEFT, 372, 18, 3, Color(Art.CREAM, 0.85))
-			buttons.append({"r": r, "id": "item:%d:%s" % [slot, id]})
+			var r := Rect2(x + k * 422, y + 26, 414, 112)
+			_tile(r, items[slot] == id, "item:%d:%s" % [slot, id])
+			Art.text(self, r.position + Vector2(20, 27), it.name, 25, Art.CREAM)
+			draw_multiline_string(Art.BODY, r.position + Vector2(20, 60), it.desc, HORIZONTAL_ALIGNMENT_LEFT, 382, 17, 3, Art.MUTED.lightened(0.15))
 
 	# keys
-	var y := o.y + 628
-	Art.text(self, Vector2(x, y), "Controls", 21, Art.GOLD)
+	var y := o.y + 622
+	Art.label(self, Vector2(x, y), "Controls", 15, Art.MUTED)
 	var keys: Array = [["WASD", "Move"], ["LMB", _fire_text()]]
 	for a in sample.ability_info():
 		if a.key != "":
 			keys.append([a.key, a.label])
 	var kx := x
 	for k: Array in keys:
-		var w := maxf(Art.text_width(k[0], 17) + 24, 54.0)
-		var full := w + 10 + Art.text_width(k[1], 18) + 26
-		if kx + full > x + 850:
+		var w := maxf(Art.text_width(k[0], 16) + 20, 34.0)
+		var full := w + 10 + Art.text_width(k[1], 19) + 28
+		if kx + full > x + 860:
 			kx = x
-			y += 42
-		Art.panel(self, Rect2(kx, y + 22, w, 32), Art.CREAM, Art.INK, 3, 6)
-		Art.text(self, Vector2(kx + w * 0.5, y + 38), k[0], 17, Art.INK, 1)
-		Art.text(self, Vector2(kx + w + 10, y + 38), k[1], 18, Art.CREAM)
+			y += 38
+		Art.panel(self, Rect2(kx, y + 20, w, 26), Color(1, 1, 1, 0.08), Color(1, 1, 1, 0.3))
+		Art.text(self, Vector2(kx + w * 0.5, y + 33), k[0], 16, Art.CREAM, 1)
+		Art.text(self, Vector2(kx + w + 10, y + 33), k[1], 19, Art.CREAM.darkened(0.1), 0, 0, Art.BODY)
 		kx += full
 
 	# team and start
-	var by := o.y + 792
+	var by := o.y + 780
 	if not in_match:
 		for t in 2:
-			var r := Rect2(x + t * 128, by, 118, 66)
-			Art.panel(self, r, Art.TEAM[t] if team == t or _hot(r) else Art.TEAM_DARK[t].darkened(0.3), Art.GOLD if team == t else Art.INK, 5 if team == t else 4, 10)
-			Art.text(self, r.get_center(), World.TEAM_NAMES[t], 28, Art.CREAM, 1)
+			var r := Rect2(x + t * 128, by, 120, 60)
+			var on := team == t
+			Art.panel(self, r, Art.TEAM[t] if on else Color(Art.TEAM_DARK[t], 0.9 if _hot(r) else 0.45), Color(Art.CREAM, 0.7) if on else Art.LINE)
+			Art.text(self, r.get_center(), World.TEAM_NAMES[t], 26, Art.CREAM if on or _hot(r) else Art.MUTED, 1, 0, Art.BOLD)
 			buttons.append({"r": r, "id": "team:%d" % t})
 	else:
-		var r := Rect2(x, by, 246, 66)
-		Art.panel(self, r, Art.CREAM if _hot(r) else Art.CREAM.darkened(0.12), Art.INK, 4, 10)
-		Art.text(self, r.get_center(), "Back", 28, Art.INK, 1)
+		var r := Rect2(x, by, 248, 60)
+		Art.panel(self, r, Color(1, 1, 1, 0.14 if _hot(r) else 0.06), Color(1, 1, 1, 0.3 if _hot(r) else 0.14))
+		Art.label(self, r.get_center(), "Back", 22, Art.CREAM, 1)
 		buttons.append({"r": r, "id": "back"})
-	var go := Rect2(x + 285, by, 550, 66)
-	Art.panel(self, go, Art.GOLD.lightened(0.25) if _hot(go) else Art.GOLD, Art.INK, 5, 10)
-	Art.text(self, go.get_center(), "Use after respawn" if in_match else "Play", 34, Art.INK, 1)
+	var go := Rect2(x + 272, by, 564, 60)
+	Art.panel(self, go, Art.GOLD.lightened(0.15) if _hot(go) else Art.GOLD, Color(0, 0, 0, 0), 0)
+	Art.label(self, go.get_center(), "Use after respawn" if in_match else "Play", 26, Art.INK, 1)
 	buttons.append({"r": go, "id": "play"})
 
 
@@ -160,8 +173,8 @@ func _fire_text() -> String:
 	return "Shoot"
 
 
-func _stat(at: Vector2, label: String, part: float, value: String) -> void:
-	Art.text(self, at, label, 18, Color(Art.CREAM, 0.8))
-	draw_rect(Rect2(at.x + 78, at.y - 7, 320, 14), Art.INK)
-	draw_rect(Rect2(at.x + 80, at.y - 5, 316 * clampf(part, 0.03, 1.0), 10), Art.GOLD)
-	Art.text(self, Vector2(at.x + 412, at.y), value, 18, Art.CREAM)
+func _stat(at: Vector2, title: String, part: float, value: String) -> void:
+	Art.label(self, at, title, 15, Art.MUTED)
+	draw_rect(Rect2(at.x + 78, at.y - 3, 320, 6), Color(1, 1, 1, 0.10))
+	draw_rect(Rect2(at.x + 78, at.y - 3, 320 * clampf(part, 0.03, 1.0), 6), Art.TEAM_LIGHT[team])
+	Art.text(self, Vector2(at.x + 414, at.y), value, 19, Art.CREAM)

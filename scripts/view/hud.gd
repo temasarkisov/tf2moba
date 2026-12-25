@@ -4,6 +4,9 @@ extends Control
 
 signal action(id: String)
 
+const BACK := Color(0.106, 0.11, 0.118, 0.86)   # background of every panel
+const LINE_OFF := Color(0, 0, 0, 0)
+
 var world: World
 var me: Hero
 var view: GameView
@@ -27,12 +30,33 @@ func setup(w: World, player: Hero, v: GameView) -> void:
 	world = w
 	me = player
 	view = v
+	var dark := TextureRect.new()   # slightly darker screen corners
+	dark.texture = _corners()
+	dark.show_behind_parent = true
+	dark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	add_child(dark)
+	dark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var base := Control.new()
 	base.show_behind_parent = true
 	base.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	base.draw.connect(_draw_minimap_base.bind(base))
 	add_child(base)
-	show_banner("Break the towers, then the core. Ammo is only in your base!", Art.CREAM, 6.0)
+	show_banner("Break the towers, then the core. Ammo is only in your base.", Art.CREAM, 6.0)
+
+
+func _corners() -> GradientTexture2D:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.55, 1.0])
+	g.colors = PackedColorArray([Color(0.03, 0.03, 0.05, 0.0), Color(0.03, 0.03, 0.05, 0.36)])
+	var t := GradientTexture2D.new()
+	t.gradient = g
+	t.fill = GradientTexture2D.FILL_RADIAL
+	t.fill_from = Vector2(0.5, 0.5)
+	t.fill_to = Vector2(1.0, 1.0)
+	t.width = 256
+	t.height = 256
+	return t
 
 
 func show_banner(s: String, col: Color, secs := 3.5) -> void:
@@ -62,6 +86,7 @@ func _process(dt: float) -> void:
 	for f in feed:
 		f.t -= dt
 	feed = feed.filter(func(f: Dictionary) -> bool: return f.t > 0.0)
+	mouse_default_cursor_shape = CURSOR_CROSS if me.alive and not paused and world.winner < 0 else CURSOR_ARROW
 	queue_redraw()
 
 
@@ -99,29 +124,31 @@ func _clock(s: float) -> String:
 
 func _draw_top() -> void:
 	var cx := size.x * 0.5
-	Art.panel(self, Rect2(cx - 255, 12, 510, 62), Color(Art.INK, 0.82))
-	Art.text(self, Vector2(cx, 34), _clock(world.time), 30, Art.CREAM, 1)
-	var note := "Boss in " + _clock(world.boss_timer) if world.boss == null else "BOSS AWAKE"
-	Art.text(self, Vector2(cx, 60), note, 16, Art.TEAM_LIGHT[2], 1)
+	Art.panel(self, Rect2(cx - 62, 14, 124, 56), BACK)
+	Art.text(self, Vector2(cx, 34), _clock(world.time), 32, Art.CREAM, 1, 0, Art.BOLD)
+	var note := "Boss " + _clock(world.boss_timer) if world.boss == null else "Boss awake"
+	Art.label(self, Vector2(cx, 58), note, 14, Art.TEAM_LIGHT[2], 1)
 	for side in 2:
 		var t := me.team if side == 0 else 1 - me.team
 		var dir := -1.0 if side == 0 else 1.0
-		Art.panel(self, Rect2(cx + dir * 150 - 95, 18, 190, 50), Art.TEAM[t], Art.INK, 0, 6)
-		Art.text(self, Vector2(cx + dir * 215, 43), str(world.kills[t]), 34, Art.CREAM, 1)
+		var mid := cx + dir * 159.0
+		Art.panel(self, Rect2(mid - 95, 14, 190, 44), BACK)
+		draw_rect(Rect2(mid + dir * 63 - 32, 14, 64, 44), Art.TEAM[t])
+		draw_rect(Rect2(mid - 95, 58, 190, 3), Art.TEAM[t])
+		Art.text(self, Vector2(mid + dir * 63, 36), str(world.kills[t]), 32, Art.CREAM, 1, 0, Art.BOLD)
 		for w in world.towers:
-			if w.team != t:
-				continue
-			var p := Vector2(cx + dir * (92 + w.tier * 0 + (1 - w.tier) * 38) + (-9 if w.lane == 0 else 9), 33)
-			ellipse_dot(p, w.alive, w.hp_frac())
+			if w.team == t:
+				_tower_pip(Vector2(mid - dir * 32 + (w.lane * 2 - 1) * 28 + (w.tier * 2 - 1) * 12, 28), w.alive, w.hp_frac(), t)
 		var core := world.cores[t]
-		draw_rect(Rect2(cx + dir * 111 - 34, 49, 68, 9), Art.INK)
-		draw_rect(Rect2(cx + dir * 111 - 32, 51, 64 * core.hp_frac(), 5), Art.CREAM)
+		draw_rect(Rect2(mid - dir * 32 - 50, 42, 100, 6), Color(1, 1, 1, 0.12))
+		draw_rect(Rect2(mid - dir * 32 - 50, 42, 100 * core.hp_frac(), 6), Art.TEAM_LIGHT[t])
 
 
-func ellipse_dot(p: Vector2, alive: bool, part: float) -> void:
-	draw_circle(p, 8, Art.INK)
+## One small bar per tower: it empties with the tower's health.
+func _tower_pip(p: Vector2, alive: bool, part: float, t: int) -> void:
+	draw_rect(Rect2(p.x - 10, p.y - 4, 20, 8), Color(1, 1, 1, 0.12))
 	if alive:
-		draw_circle(p, 6, Art.CREAM if part > 0.5 else Art.GOLD)
+		draw_rect(Rect2(p.x - 10, p.y - 4, 20 * part, 8), Art.TEAM_LIGHT[t])
 
 
 const MAP_AT := Vector2(20, 20)
@@ -133,18 +160,19 @@ func _draw_minimap_base(ci: Control) -> void:
 	var at := MAP_AT
 	var s := MAP_SIZE
 	var k := s.x / Arena.SIZE.x
-	Art.panel(ci, Rect2(at - Vector2(5, 5), s + Vector2(10, 10)), Color(Art.INK, 0.9))
+	Art.panel(ci, Rect2(at - Vector2(6, 6), s + Vector2(12, 12)), BACK)
 	var half := Vector2(s.x, s.y * 0.5)
-	ci.draw_rect(Rect2(at, half), Art.TEAM_DARK[1 - me.team].lerp(Color.GRAY, 0.35))
-	ci.draw_rect(Rect2(at + Vector2(0, half.y), half), Art.TEAM_DARK[me.team].lerp(Color.GRAY, 0.35))
+	for t in 2:
+		var ground := (Color("5a4938") if t == 0 else Color("47525a")).lerp(Art.TEAM_DARK[t], 0.25)
+		ci.draw_rect(Rect2(at + Vector2(0, half.y if t == me.team else 0.0), half), ground)
 	for x in Arena.LANE_X:
-		ci.draw_rect(Rect2(at.x + (x - 200) * k, at.y, 400 * k, s.y), Color(1, 1, 1, 0.10))
+		ci.draw_rect(Rect2(at.x + (x - 220) * k, at.y, 440 * k, s.y), Color(1, 1, 1, 0.09))
 	for r in Arena.ROWS:
 		for c in Arena.COLS:
 			var t := world.arena.tile(c, r)
 			if t == Arena.GROUND:
 				continue
-			var col: Color = {Arena.WALL: Color(Art.INK, 0.75), Arena.WATER: Color("3f8f9e"), Arena.BUSH: Color("4f8f3d")}[t]
+			var col: Color = {Arena.WALL: Color("1d1e20"), Arena.WATER: Color("2c545c"), Arena.BUSH: Color("66703f")}[t]
 			ci.draw_rect(Rect2(at + Vector2(c, r) * 80.0 * k, Vector2(80, 80) * k), col)
 
 
@@ -152,32 +180,38 @@ func _draw_minimap() -> void:
 	var at := MAP_AT
 	var s := MAP_SIZE
 	var k := s.x / Arena.SIZE.x
+	var win := get_viewport_rect().size / GameView.ZOOM * k
+	draw_rect(Rect2(at + view.camera.position * k - win * 0.5, win).intersection(Rect2(at, s)), Color(1, 1, 1, 0.4), false, 1.0)
 	for u in world.units:
 		if not u.alive or (u.team != me.team and not u.seen[me.team] and not u.is_structure()):
 			continue
 		var p := at + view.vp(u.pos) * k
+		var col := Art.TEAM_LIGHT[u.team]
 		match u.kind:
 			Unit.Kind.MINION:
-				draw_circle(p, 1.8, Art.TEAM_LIGHT[u.team])
+				draw_circle(p, 1.4, col)
 			Unit.Kind.TOWER:
-				draw_rect(Rect2(p - Vector2(5, 5), Vector2(10, 10)), Art.INK)
-				draw_rect(Rect2(p - Vector2(3.5, 3.5), Vector2(7, 7)), Art.TEAM_LIGHT[u.team])
+				draw_rect(Rect2(p - Vector2(4.5, 4.5), Vector2(9, 9)), Art.INK)
+				draw_rect(Rect2(p - Vector2(3, 3), Vector2(6, 6)), col)
 			Unit.Kind.CORE:
-				draw_circle(p, 8, Art.INK)
-				draw_circle(p, 6, Art.TEAM_LIGHT[u.team])
+				draw_colored_polygon(PackedVector2Array([p + Vector2(0, -8), p + Vector2(8, 0), p + Vector2(0, 8), p + Vector2(-8, 0)]), Art.INK)
+				draw_colored_polygon(PackedVector2Array([p + Vector2(0, -6), p + Vector2(6, 0), p + Vector2(0, 6), p + Vector2(-6, 0)]), col)
 			Unit.Kind.BOSS:
-				draw_circle(p, 8, Art.INK)
-				draw_circle(p, 6, Art.TEAM_LIGHT[2])
+				draw_circle(p, 6.5, Art.INK)
+				draw_circle(p, 5, col)
 			Unit.Kind.SENTRY, Unit.Kind.DISPENSER, Unit.Kind.TELEPORTER:
-				draw_rect(Rect2(p - Vector2(2.5, 2.5), Vector2(5, 5)), Art.TEAM_LIGHT[u.team])
+				draw_rect(Rect2(p - Vector2(2, 2), Vector2(4, 4)), col)
 	for h in world.heroes:
-		if not h.alive or (h.team != me.team and not h.seen[me.team]):
+		if h == me or not h.alive or (h.team != me.team and not h.seen[me.team]):
 			continue
 		var p := at + view.vp(h.pos) * k
-		draw_circle(p, 6.5 if h == me else 5.5, Art.INK)
-		draw_circle(p, 5 if h == me else 4, Color("8fe36b") if h == me else (Art.TEAM_LIGHT[me.team] if view.looks_friendly(h) else Art.TEAM_LIGHT[h.team].lightened(0.2)))
-	var win := get_viewport_rect().size / GameView.ZOOM * k
-	draw_rect(Rect2(at + view.camera.position * k - win * 0.5, win).intersection(Rect2(at, s)), Color(1, 1, 1, 0.6), false, 1.5)
+		draw_circle(p, 5, Art.INK)
+		draw_circle(p, 3.6, Art.TEAM_LIGHT[me.team if view.looks_friendly(h) else h.team].lightened(0.2))
+	if me.alive:   # the player is an arrow
+		var p := at + view.vp(me.pos) * k
+		var d := Vector2.from_angle(view.va(me.aim))
+		draw_circle(p, 6.5, Art.INK)
+		draw_colored_polygon(PackedVector2Array([p + d * 6.0, p - d * 4.0 + d.orthogonal() * 4.2, p - d * 4.0 - d.orthogonal() * 4.2]), Color.WHITE)
 
 
 const WEAPON_NAMES := {"backstab": "Backstab", "knife": "Knife", "burn": "Fire", "tower": "Tower", "robot": "Robot",
@@ -190,154 +224,175 @@ func _draw_feed() -> void:
 		var e: Dictionary = f.e
 		var how: String = WEAPON_NAMES.get(e.weapon, Defs.ITEMS.get(e.weapon, {"name": e.weapon}).name)
 		var a := minf(1.0, f.t)
-		var w1 := Art.text_width(e.killer, 19)
-		var w2 := Art.text_width(how, 15)
-		var w3 := Art.text_width(e.victim, 19)
+		var w1 := Art.text_width(e.killer, 18)
+		var w2 := Art.text_width(how, 15, Art.BODY)
+		var w3 := Art.text_width(e.victim, 18)
 		var w := w1 + w2 + w3 + 52
 		var x := size.x - 20 - w
 		var mine: bool = e.get("killer_id", -1) == me.id or e.get("victim_id", -1) == me.id
-		Art.panel(self, Rect2(x, y - 15, w, 30), Color(Art.CREAM if mine else Art.INK, 0.9 * a), Color(Art.INK, a), 2, 5)
-		Art.text(self, Vector2(x + 12, y), e.killer, 19, Color(Art.TEAM[e.killer_team] if mine else Art.TEAM_LIGHT[e.killer_team], a))
-		Art.text(self, Vector2(x + 26 + w1, y), how, 15, Color(Art.INK if mine else Art.CREAM, a * 0.8))
-		Art.text(self, Vector2(x + 40 + w1 + w2, y), e.victim, 19, Color(Art.TEAM[e.victim_team] if mine else Art.TEAM_LIGHT[e.victim_team], a))
-		y += 35
+		Art.panel(self, Rect2(x, y - 14, w, 28), Color(Art.PANEL, (0.92 if mine else 0.7) * a), Color(Art.CREAM, (0.55 if mine else 0.0) * a))
+		Art.text(self, Vector2(x + 12, y), e.killer, 18, Color(Art.TEAM_LIGHT[e.killer_team], a))
+		Art.text(self, Vector2(x + 26 + w1, y), how, 15, Color(Art.MUTED, a), 0, 0, Art.BODY)
+		Art.text(self, Vector2(x + 40 + w1 + w2, y), e.victim, 18, Color(Art.TEAM_LIGHT[e.victim_team], a))
+		y += 32
 
 
 func _draw_health() -> void:
-	var at := Vector2(88, size.y - 82)
+	var box := Rect2(20, size.y - 106, 350, 86)
+	Art.panel(self, box, BACK)
+	draw_rect(Rect2(box.position, Vector2(3, box.size.y)), Art.TEAM[me.team])
 	var part := clampf(me.hp_frac(), 0.0, 1.0)
 	var low := part < 0.35 and me.alive
-	var arm := 24.0
-	var big := 56.0
-	var ink := 6.0
-	for grow: float in [ink, 0.0]:
-		var c := Art.INK if grow > 0.0 else Color("55433d")
-		draw_rect(Rect2(at.x - arm - grow, at.y - big - grow, (arm + grow) * 2, (big + grow) * 2), c)
-		draw_rect(Rect2(at.x - big - grow, at.y - arm - grow, (big + grow) * 2, (arm + grow) * 2), c)
-	var col := Art.CREAM if not low else (Color("ff5b45") if fmod(time, 0.5) < 0.25 else Color("c8423a"))
+	var col := Art.CREAM if not low else (Art.DANGER.lightened(0.15) if fmod(time, 0.7) < 0.35 else Art.DANGER.darkened(0.15))
+	# the cross fills from the bottom
+	var at := box.position + Vector2(48, 43)
+	var arm := 10.0
+	var big := 29.0
+	draw_rect(Rect2(at.x - arm, at.y - big, arm * 2, big * 2), Color(1, 1, 1, 0.12))
+	draw_rect(Rect2(at.x - big, at.y - arm, big - arm, arm * 2), Color(1, 1, 1, 0.12))
+	draw_rect(Rect2(at.x + arm, at.y - arm, big - arm, arm * 2), Color(1, 1, 1, 0.12))
 	var y0 := at.y + big - big * 2.0 * part
 	draw_rect(Rect2(at.x - arm, y0, arm * 2, at.y + big - y0), col)
 	var top := maxf(y0, at.y - arm)
 	if top < at.y + arm:
-		draw_rect(Rect2(at.x - big, top, big * 2, at.y + arm - top), col)
-	if me.hp_frac() > 1.0:
-		Art.ring(self, at, 74, Color(1, 1, 1, 0.6), 4.0)
-	Art.text(self, at, str(ceili(me.hp)), 38, Color("55332a") if part > 0.45 else Art.CREAM, 1, 0 if part > 0.45 else 6)
-	Art.text(self, at + Vector2(86, -16), me.title, 28, Art.CREAM, 0, 8)
-	Art.text(self, at + Vector2(86, 14), "%s  +  %s" % [me.wpn.name, me.gear.name], 17, Art.TEAM_LIGHT[me.team], 0, 6)
+		draw_rect(Rect2(at.x - big, top, big - arm, at.y + arm - top), col)
+		draw_rect(Rect2(at.x + arm, top, big - arm, at.y + arm - top), col)
+	var hp := str(ceili(me.hp))
+	Art.text(self, box.position + Vector2(94, 42), hp, 52, col if me.hp_frac() <= 1.0 else Color("b4d683"), 0, 0, Art.BOLD)
+	Art.text(self, box.position + Vector2(100 + Art.text_width(hp, 52, Art.BOLD), 52), "/ %d" % int(me.max_hp), 20, Art.MUTED)
+	Art.label(self, box.position + Vector2(238, 24), me.title, 20, Art.CREAM)
+	Art.text(self, box.position + Vector2(238, 46), me.wpn.name, 16, Art.MUTED, 0, 0, Art.BODY)
+	Art.text(self, box.position + Vector2(238, 65), me.gear.name, 16, Art.MUTED, 0, 0, Art.BODY)
 
 
 func _draw_ammo() -> void:
-	var r := Rect2(size.x - 262, size.y - 122, 240, 98)
+	var r := Rect2(size.x - 240, size.y - 106, 220, 86)
 	var frac := me.ammo_frac()
 	var low := me.uses_ammo() and frac < 0.2
-	Art.panel(self, r, Color(Art.INK, 0.85), Art.GOLD if low and fmod(time, 0.6) < 0.3 else Art.INK, 4)
-	var c := r.get_center()
+	Art.panel(self, r, BACK)
+	draw_rect(Rect2(r.end.x - 3, r.position.y, 3, r.size.y), Art.TEAM[me.team])
 	if not me.uses_ammo():
-		Art.text(self, c + Vector2(0, -12), "NO AMMO NEEDED", 24, Art.CREAM, 1)
-	elif me.wpn.reserve > 0:
-		Art.text(self, Vector2(c.x + 12, c.y - 14), str(me.clip), 56, Art.CREAM, 2)
-		Art.text(self, Vector2(c.x + 24, c.y - 6), str(me.reserve), 32, Color("ff7a63") if me.reserve == 0 else Art.GOLD)
+		Art.label(self, r.get_center(), "No ammo needed", 18, Art.MUTED, 1)
 	else:
-		Art.text(self, c + Vector2(0, -14), str(me.clip), 56, Art.CREAM if not low else Color("ff7a63"), 1)
-	if me.uses_ammo():
-		draw_rect(Rect2(r.position.x + 18, r.end.y - 24, 204, 10), Color("55433d"))
-		draw_rect(Rect2(r.position.x + 18, r.end.y - 24, 204 * frac, 10), Art.GOLD if not low else Color("ff5b45"))
+		var num := Art.CREAM if not low else Art.DANGER.lightened(0.15)
+		var mid := r.position.y + 38
+		if me.wpn.reserve > 0:
+			Art.text(self, Vector2(r.position.x + 112, mid), str(me.clip), 58, num, 2, 0, Art.BOLD)
+			Art.text(self, Vector2(r.position.x + 122, mid + 7), "/ %d" % me.reserve, 30, Art.MUTED if me.reserve > 0 else Art.DANGER.lightened(0.15))
+		else:
+			Art.text(self, Vector2(r.get_center().x, mid), str(me.clip), 58, num, 1, 0, Art.BOLD)
+		draw_rect(Rect2(r.position.x + 18, r.end.y - 14, 184, 4), Color(1, 1, 1, 0.12))
+		draw_rect(Rect2(r.position.x + 18, r.end.y - 14, 184 * frac, 4), num)
 	if me.cls == "engineer":
-		Art.panel(self, Rect2(r.position.x, r.position.y - 42, 240, 36), Color(Art.INK, 0.85))
-		Art.text(self, Vector2(c.x, r.position.y - 24), "METAL  %d" % int(me.metal), 22, Art.STEEL.lightened(0.4), 1)
+		Art.panel(self, Rect2(r.position.x, r.position.y - 36, r.size.x, 30), BACK)
+		Art.label(self, Vector2(r.position.x + 18, r.position.y - 21), "Metal", 15, Art.MUTED)
+		Art.text(self, Vector2(r.end.x - 18, r.position.y - 21), str(int(me.metal)), 22, Art.CREAM, 2)
 	if low and me.alive and world.winner < 0:
-		var s := "OUT OF AMMO: go back to your base" if frac <= 0.0 else "Low ammo: your base has more"
-		Art.text(self, Vector2(size.x * 0.5, size.y - 158), s, 24, Art.GOLD, 1, 8)
+		var s := "Out of ammo. Return to your base" if frac <= 0.0 else "Low ammo. Your base has more"
+		Art.text(self, Vector2(size.x * 0.5, size.y - 136), s, 22, Art.GOLD, 1, 5)
 
 
 func _draw_abilities() -> void:
 	var list := me.ability_info()
 	var w := 148.0
-	var x := size.x * 0.5 - list.size() * (w + 10) * 0.5
+	var x := size.x * 0.5 - (list.size() * (w + 6) - 6) * 0.5
 	for a in list:
-		var r := Rect2(x, size.y - 104, w, 80)
+		var r := Rect2(x, size.y - 88, w, 68)
 		var ready: bool = a.ready >= 1.0 and not a.get("empty", false)
-		Art.panel(self, r, Color(Art.TEAM_DARK[me.team] if ready else Color("3a302c"), 0.92), Art.GOLD if a.active else Art.INK, 4)
+		Art.panel(self, r, BACK)
 		if not ready and a.ready > 0.0:
-			draw_rect(Rect2(r.position + Vector2(5, 70 - 65 * a.ready + 4), Vector2(w - 10, 65 * a.ready)), Color(Art.TEAM[me.team], 0.35))
-		var fit := mini(19, int(19.0 * (w - 18.0) / Art.text_width(a.label, 19)))
-		Art.text(self, r.position + Vector2(w * 0.5, 32), a.label, fit, Art.CREAM if ready else Color("a5968a"), 1)
+			draw_rect(Rect2(r.position.x, r.end.y - r.size.y * a.ready, w, r.size.y * a.ready), Color(1, 1, 1, 0.06))
+		draw_rect(Rect2(r.position.x, r.end.y - 3, w, 3), Color(1, 1, 1, 0.12))
+		draw_rect(Rect2(r.position.x, r.end.y - 3, w * (1.0 if ready else clampf(a.ready, 0.0, 1.0)), 3),
+			Art.GOLD if a.active else (Art.TEAM_LIGHT[me.team] if ready else Art.MUTED))
 		var note: String = a.note
 		if a.get("cd", 0.0) > 0.0 and not a.active:
 			note = "%.1f" % a.cd if a.cd < 3.0 else "%d s" % ceili(a.cd)
 		if a.active and a.key != "" and note.begins_with("x") == false:
-			note = "ON"
-		Art.text(self, r.position + Vector2(w * 0.5, 58), note, 17, Art.GOLD if ready or a.active else Color("a5968a"), 1)
+			note = "Active"
 		if a.key != "":
-			var kw := Art.text_width(a.key, 16) + 18
-			Art.panel(self, Rect2(r.position.x + w * 0.5 - kw * 0.5, r.position.y - 14, kw, 26), Art.CREAM, Art.INK, 3, 5)
-			Art.text(self, Vector2(r.position.x + w * 0.5, r.position.y - 1), a.key, 16, Art.INK, 1)
-		x += w + 10
+			var kw := Art.text_width(a.key, 14) + 12
+			Art.panel(self, Rect2(r.position.x + 10, r.position.y + 10, kw, 20), Color(Art.CREAM, 0.9 if ready else 0.35), LINE_OFF, 0)
+			Art.text(self, Vector2(r.position.x + 10 + kw * 0.5, r.position.y + 20), a.key, 14, Art.INK, 1)
+		Art.text(self, Vector2(r.end.x - 10, r.position.y + 20), note, 16, Art.GOLD if a.active else Art.MUTED, 2)
+		var fit := mini(20, int(20.0 * (w - 20.0) / Art.text_width(a.label, 20)))
+		Art.text(self, Vector2(r.position.x + 10, r.position.y + 47), a.label, fit, Art.CREAM if ready else Art.MUTED)
+		x += w + 6
 
 
 func _draw_banner() -> void:
 	if banner_t <= 0.0 or world.winner >= 0 or paused:
 		return
 	var a := minf(1.0, banner_t * 2.0)
-	var w := Art.text_width(banner, 30) + 60
-	Art.panel(self, Rect2(size.x * 0.5 - w * 0.5, 92, w, 50), Color(Art.INK, 0.8 * a), Color(banner_col, a), 3)
-	Art.text(self, Vector2(size.x * 0.5, 117), banner, 30, Color(banner_col, a), 1)
+	var mid := Vector2(size.x * 0.5, 104)
+	var w := Art.text_width(banner, 24) * 0.5 + 34
+	# a dark strip that fades out at both ends
+	var dark := Color(Art.PANEL, 0.82 * a)
+	var none := Color(Art.PANEL, 0.0)
+	draw_rect(Rect2(mid.x - w, 85, w * 2, 38), dark)
+	for dir: float in [-1.0, 1.0]:
+		draw_polygon(PackedVector2Array([Vector2(mid.x + dir * w, 85), Vector2(mid.x + dir * (w + 90), 85), Vector2(mid.x + dir * (w + 90), 123), Vector2(mid.x + dir * w, 123)]),
+			PackedColorArray([dark, none, none, dark]))
+	Art.text(self, mid, banner, 24, Color(banner_col, a), 1)
 
 
-func _button(r: Rect2, label: String, id: String, main := false) -> void:
+func _button(r: Rect2, title: String, id: String, main := false) -> void:
 	var hover := r.has_point(mouse)
-	var c := Art.GOLD if main else Art.CREAM.darkened(0.1)
-	Art.panel(self, r, c.lightened(0.25) if hover else c, Art.INK, 4)
-	Art.text(self, r.get_center(), label, 24, Art.INK, 1)
+	if main:
+		Art.panel(self, r, Art.GOLD.lightened(0.15) if hover else Art.GOLD, LINE_OFF, 0)
+	else:
+		Art.panel(self, r, Color(1, 1, 1, 0.14 if hover else 0.06), Color(1, 1, 1, 0.3 if hover else 0.14))
+	Art.label(self, r.get_center(), title, 20, Art.INK if main else Art.CREAM, 1)
 	buttons.append({"r": r, "id": id})
 
 
 func _draw_respawn() -> void:
 	var c := Vector2(size.x * 0.5, size.y * 0.5 - 90)
-	Art.panel(self, Rect2(c.x - 270, c.y - 74, 540, 176), Color(Art.INK, 0.86))
-	Art.text(self, c + Vector2(0, -46), "%s killed you" % me.killer_text, 26, Art.CREAM, 1)
-	Art.text(self, c + Vector2(0, -4), "Back in %d" % ceili(maxf(0.0, me.respawn_t)), 44, Art.GOLD, 1)
-	_button(Rect2(c.x - 140, c.y + 40, 280, 46), "Change class", "class")
+	Art.panel(self, Rect2(c.x - 210, c.y - 74, 420, 184), BACK)
+	draw_rect(Rect2(c.x - 210, c.y - 74, 420, 3), Art.DANGER)
+	Art.text(self, c + Vector2(0, -44), "Killed by %s" % me.killer_text, 22, Art.MUTED, 1)
+	Art.text(self, c + Vector2(0, 0), "Respawn in %d" % ceili(maxf(0.0, me.respawn_t)), 42, Art.CREAM, 1, 0, Art.BOLD)
+	_button(Rect2(c.x - 120, c.y + 46, 240, 44), "Change class", "class")
 
 
 func _draw_pause() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.55))
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.04, 0.04, 0.05, 0.62))
 	var c := size * 0.5
-	Art.panel(self, Rect2(c.x - 230, c.y - 220, 460, 440), Art.TEAM_DARK[me.team], Art.INK, 5, 12)
-	Art.text(self, c + Vector2(0, -172), "Paused", 46, Art.CREAM, 1)
-	_button(Rect2(c.x - 160, c.y - 122, 320, 56), "Continue", "resume", true)
-	_button(Rect2(c.x - 160, c.y - 54, 320, 56), "Change class", "class")
-	_button(Rect2(c.x - 160, c.y + 14, 320, 56), "Sound: " + ("off" if view.sfx.muted else "on"), "mute")
-	_button(Rect2(c.x - 160, c.y + 82, 320, 56), "Leave match", "menu")
-	Art.text(self, c + Vector2(0, 178), "WASD move   Mouse aim   Esc pause", 18, Art.CREAM, 1)
+	Art.panel(self, Rect2(c.x - 200, c.y - 210, 400, 420), Color(Art.PANEL, 0.97))
+	draw_rect(Rect2(c.x - 200, c.y - 210, 400, 3), Art.TEAM[me.team])
+	Art.text(self, c + Vector2(-160, -164), "PAUSED", 40, Art.CREAM, 0, 0, Art.BOLD)
+	_button(Rect2(c.x - 160, c.y - 120, 320, 52), "Continue", "resume", true)
+	_button(Rect2(c.x - 160, c.y - 58, 320, 52), "Change class", "class")
+	_button(Rect2(c.x - 160, c.y + 4, 320, 52), "Sound: " + ("off" if view.sfx.muted else "on"), "mute")
+	_button(Rect2(c.x - 160, c.y + 66, 320, 52), "Leave match", "menu")
+	Art.text(self, c + Vector2(0, 166), "WASD  move      Mouse  aim      Esc  pause", 16, Art.MUTED, 1, 0, Art.BODY)
 
 
 func _draw_result() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.6))
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.04, 0.04, 0.05, 0.7))
 	var c := size * 0.5
 	var won := world.winner == me.team
-	Art.panel(self, Rect2(c.x - 480, c.y - 330, 960, 660), Color("3a2c27"), Art.INK, 6, 14)
-	Art.text(self, c + Vector2(0, -278), "VICTORY!" if won else "DEFEAT", 70, Art.GOLD if won else Art.TEAM_LIGHT[1 - me.team], 1, 12)
-	Art.text(self, c + Vector2(0, -226), "%s destroyed the enemy core in %s" % [World.TEAM_NAMES[world.winner], _clock(world.time)], 22, Art.CREAM, 1)
-	var cols := [["Kills", 80], ["Deaths", 170], ["Assists", 260], ["Damage", 360]]
+	Art.panel(self, Rect2(c.x - 480, c.y - 330, 960, 660), Color(Art.PANEL, 0.97))
+	draw_rect(Rect2(c.x - 480, c.y - 330, 960, 4), Art.TEAM[world.winner])
+	Art.text(self, c + Vector2(-440, -276), "VICTORY" if won else "DEFEAT", 64, Art.CREAM, 0, 0, Art.BOLD)
+	Art.text(self, c + Vector2(-438, -230), "%s destroyed the enemy core in %s" % [World.TEAM_NAMES[world.winner], _clock(world.time)], 20, Art.MUTED, 0, 0, Art.BODY)
+	var cols := [["Kills", 20], ["Deaths", 110], ["Assists", 200], ["Damage", 300], ["Healing", 400]]
 	for col: Array in cols:
-		Art.text(self, c + Vector2(col[1] - 60, -184), col[0], 18, Art.CREAM.darkened(0.2), 1)
-	Art.text(self, c + Vector2(396, -184), "Healing", 18, Art.CREAM.darkened(0.2), 1)
-	var y := -142.0
+		Art.label(self, c + Vector2(col[1], -190), col[0], 14, Art.MUTED, 1)
+	var y := -150.0
 	for t: int in [me.team, 1 - me.team]:
 		for h in world.heroes:
 			if h.team != t:
 				continue
-			Art.panel(self, Rect2(c.x - 455, c.y + y - 24, 910, 50), Art.TEAM[t] if h != me else Art.TEAM[t].lightened(0.2), Art.CREAM if h == me else Art.INK, 3)
-			Art.hero(self, c + Vector2(-425, y), 0.4, 0.62, {"cls": h.cls, "items": h.items, "team": t})
-			Art.text(self, c + Vector2(-388, y - 9), h.title + ("  (you)" if h == me else ""), 21, Art.CREAM)
-			Art.text(self, c + Vector2(-388, y + 12), "%s + %s" % [h.wpn.name, h.gear.name], 14, Color(Art.CREAM, 0.8))
-			var vals := [h.kills, h.deaths, h.assists, roundi(h.damage_done)]
-			for i in 4:
-				Art.text(self, c + Vector2(cols[i][1] - 60, y), str(vals[i]), 24, Art.CREAM, 1)
-			Art.text(self, c + Vector2(396, y), str(roundi(h.healing_done)), 24, Art.CREAM, 1)
-			y += 57
-		y += 12
-	_button(Rect2(c.x - 290, c.y + 250, 280, 58), "Play again", "again", true)
-	_button(Rect2(c.x + 10, c.y + 250, 280, 58), "Menu", "menu")
+			Art.panel(self, Rect2(c.x - 440, c.y + y - 25, 880, 50), Color(1, 1, 1, 0.13 if h == me else 0.04), Color(Art.CREAM, 0.5) if h == me else LINE_OFF)
+			draw_rect(Rect2(c.x - 440, c.y + y - 25, 4, 50), Art.TEAM[t])
+			Art.hero(self, c + Vector2(-406, y), 0.4, 0.66, {"cls": h.cls, "items": h.items, "team": t})
+			Art.text(self, c + Vector2(-366, y - 9), h.title + ("  (you)" if h == me else ""), 21, Art.CREAM)
+			Art.text(self, c + Vector2(-366, y + 12), "%s, %s" % [h.wpn.name, h.gear.name], 15, Art.MUTED, 0, 0, Art.BODY)
+			var vals := [h.kills, h.deaths, h.assists, roundi(h.damage_done), roundi(h.healing_done)]
+			for i in vals.size():
+				Art.text(self, c + Vector2(cols[i][1], y), str(vals[i]), 24, Art.CREAM if vals[i] > 0 else Color(Art.MUTED, 0.6), 1)
+			y += 54
+		y += 16
+	_button(Rect2(c.x - 440, c.y + 252, 300, 52), "Play again", "again", true)
+	_button(Rect2(c.x - 128, c.y + 252, 220, 52), "Menu", "menu")

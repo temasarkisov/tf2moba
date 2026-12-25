@@ -28,6 +28,8 @@ func _run(args: PackedStringArray) -> void:
 		"end": await _end()
 		"boss": await _boss()
 		"tricks": await _tricks()
+		"perf": await _perf()
+		"base": await _base()
 		_: await _match(what, args)
 	main.end_match()
 	await process_frame
@@ -247,12 +249,38 @@ func _match(cls: String, args: PackedStringArray) -> void:
 	for i in int(skip * 30):
 		main.world.step(1.0 / 30.0, {main.me.id: main.autopilot.think(1.0 / 30.0)})
 		main.world.events.clear()
-	var frames := Engine.get_frames_drawn()
-	var began := Time.get_ticks_msec()
 	for i in n:
 		for k in 60:  # wait for a fight, so the picture shows something
 			await wait(0.1)
 			if main.me.alive and main.autopilot.target != null and k > 8:
 				break
 		await shot("%s_%d" % [cls, i + 1])
-	print("%s: %.0f frames per second" % [cls, (Engine.get_frames_drawn() - frames) * 1000.0 / (Time.get_ticks_msec() - began)])
+
+
+## Both bases: spawn circle, cabinets, teleporter pad and core.
+func _base() -> void:
+	for t in 2:
+		main.start_match("engineer", ["shotgun", "wrench"] as Array[String], t, 4)
+		main.me.pos = Arena.spawn_pos(t) + Arena.forward(t) * 180.0
+		await wait(0.5)
+		await shot("base_%d" % t)
+
+
+## Speed of a normal fight. Best possible result = the refresh rate of the screen (8.3 ms at 120 Hz).
+func _perf() -> void:
+	main.start_match("soldier", ["rocket", "banner"] as Array[String], 0, 3)
+	main.autopilot = Bot.new(main.me, main.world)
+	for i in 1200:
+		main.world.step(1.0 / 30.0, {main.me.id: main.autopilot.think(1.0 / 30.0)})
+		main.world.events.clear()
+	await wait(0.5)
+	var times: Array[int] = []
+	var last := Time.get_ticks_usec()
+	while times.size() < 600:
+		await process_frame
+		var now := Time.get_ticks_usec()
+		times.append(now - last)
+		last = now
+	times.sort()
+	print("perf: one frame takes %.1f ms (slowest 5%%: %.1f ms), %d draw calls" % [times[300] / 1000.0, times[570] / 1000.0,
+		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)])

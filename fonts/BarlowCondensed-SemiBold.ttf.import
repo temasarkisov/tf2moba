@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://bbd2abf1t0a4v"
-path="res://.godot/imported/LilitaOne-Regular.ttf-150579ea79b262716ec303b5070fa68e.fontdata"
+uid="uid://d2xftqlentyxb"
+path="res://.godot/imported/BarlowCondensed-SemiBold.ttf-ade597915f88b26474b51d396b64b2dd.fontdata"
 
 [deps]
 
-source_file="res://fonts/LilitaOne-Regular.ttf"
-dest_files=["res://.godot/imported/LilitaOne-Regular.ttf-150579ea79b262716ec303b5070fa68e.fontdata"]
+source_file="res://fonts/BarlowCondensed-SemiBold.ttf"
+dest_files=["res://.godot/imported/BarlowCondensed-SemiBold.ttf-ade597915f88b26474b51d396b64b2dd.fontdata"]
 
 [params]
 

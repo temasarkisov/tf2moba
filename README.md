@@ -1,6 +1,6 @@
 # TF2 MOBA
 
-A 2D arena MOBA with Team Fortress 2 classes, in the style of Brawl Stars.
+A 2D arena MOBA with Team Fortress 2 classes and a worn 1960s industrial look.
 3 against 3, two lanes. You play one hero; bots play the other five.
 
 ![A match](docs/match.png)
@@ -81,7 +81,7 @@ godot --path .
 | `scripts/sim/arena.gd` | The map, drawn as text. You edit one quarter; the rest is mirrored. |
 | `scripts/sim/world.gd` | Rules of the match. No graphics here. |
 | `scripts/sim/bot.gd` | How bots think. |
-| `scripts/view/` | Drawing, screen info, menu, sound. |
+| `scripts/view/` | Drawing, screen info, menu, sound. `art.gd` has the colors and characters, `ground.gd` the map materials. |
 
 The rules do not know about graphics or the keyboard: every hero gets a small `Cmd` object each tick.
 Touch controls or online play can fill in the same object later.
@@ -93,10 +93,16 @@ godot --headless --script tests/sim_test.gd            # rules and map, a few se
 python3 tests/balance_report.py 30                     # 30 bot matches, about 1 minute: win rate per class and item
 godot --path . --script tests/capture.gd -- input      # real window with real keys and clicks, pictures go to shots/
 ```
-`capture.gd` also knows `menu`, `end`, `boss`, `tricks`, or a class name.
+`capture.gd` also knows `menu`, `end`, `boss`, `tricks`, `base`, `perf` (speed), or a class name.
+
+On a Mac, the same pictures without opening a window (you can keep working):
+
+```
+python3 tests/capture_bg.py input
+```
 
 ## Credits
 
 A fan-made hobby project, not connected to Valve. Team Fortress 2 and its names belong to Valve.
 Made with Godot 4.8. Graphics and sounds are made in code; there are no Valve files here.
-Font: Lilita One by Juan Montoreano (SIL Open Font License, see `fonts/OFL.txt`).
+Font: Barlow Condensed by The Barlow Project Authors (SIL Open Font License, see `fonts/OFL.txt`).

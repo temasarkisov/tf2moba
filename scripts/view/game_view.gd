@@ -5,6 +5,9 @@ extends Node2D
 
 const ZOOM := 0.95
 const WALL_H := 28.0
+const FRIEND := Color("8aa86a")
+
+enum { SMOKE, HOT, SPARK, CHIP }   # kinds of particles
 
 
 class Layer extends Node2D:
@@ -33,9 +36,11 @@ var _floor_fx: Layer
 var _shots: Layer
 var _fx: Layer
 var _bars: Layer
+var _glow: Layer
 var _bits: Array[Dictionary] = []    # particles
 var _marks: Array[Dictionary] = []   # rings, arcs, tracers
 var _texts: Array[Dictionary] = []
+var _scorch: Array[Dictionary] = []  # black spots after explosions
 var _numbers := {}          # unit id -> open damage number
 
 
@@ -46,13 +51,24 @@ func setup(w: World, player: Hero, sounds: Sfx) -> void:
 	sfx = sounds
 	watching = me
 	_layer(_draw_ground, 0)
+	_layer(_draw_paint, 0)
 	_floor_fx = _layer(_draw_floor_fx, 1)
-	_layer(_draw_walls, 4)
+	# walls are cut into parts, so the engine can skip the parts outside the screen
+	var grit := Ground.material(Ground.GRIT_CODE)
+	_layer(_draw_edge, 4).material = grit
+	for r in range(0, Arena.ROWS, 7):
+		for c in range(0, Arena.COLS, 10):
+			_layer(_draw_walls.bind(Rect2i(c, r, 10, 7)), 4).material = grit
+	_layer(_draw_roof_things, 4).material = grit
 	_shots = _layer(_draw_shots, 6)
 	for id in w.arena.bush_count:
 		var b := _layer(_draw_bush.bind(id), 7)
 		_bush_nodes.append(b)
 	_fx = _layer(_draw_fx, 8)
+	_glow = _layer(_draw_glow, 8)
+	var add := CanvasItemMaterial.new()
+	add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	_glow.material = add
 	_bars = _layer(_draw_bars, 9)
 	camera.zoom = Vector2(ZOOM, ZOOM)
 	camera.position = vp(me.pos)
@@ -110,6 +126,7 @@ func _process(dt: float) -> void:
 	_floor_fx.queue_redraw()
 	_shots.queue_redraw()
 	_fx.queue_redraw()
+	_glow.queue_redraw()
 	_bars.queue_redraw()
 
 
@@ -134,6 +151,7 @@ func _move_camera(dt: float) -> void:
 
 
 func _sync_units(dt: float) -> void:
+	var screen := Rect2(camera.position - get_viewport_rect().size / ZOOM * 0.5, get_viewport_rect().size / ZOOM).grow(180.0)
 	var alive := {}
 	for u in world.units:
 		if not u.alive or not can_see(u):
@@ -154,7 +172,9 @@ func _sync_units(dt: float) -> void:
 			_spin[u.id] = _spin.get(u.id, 0.0) + u.spin * dt * 26.0
 		elif u.kind == Unit.Kind.MINION:
 			_walk[u.id] = _walk.get(u.id, 0.0) + u.vel.length() * dt * 0.07
-		n.queue_redraw()
+		n.visible = screen.has_point(n.position)
+		if n.visible:
+			n.queue_redraw()
 	for id: int in _nodes.keys():
 		if not alive.has(id):
 			_nodes[id].queue_free()
@@ -163,7 +183,8 @@ func _sync_units(dt: float) -> void:
 
 func _draw_unit(ci: Layer, u: Unit) -> void:
 	if not (u.is_structure() or u.is_building()):
-		Art.ellipse(ci, Vector2(0, u.radius * 0.45), u.radius * 1.05, u.radius * 0.75, Color(0, 0, 0, 0.22), 0.0)
+		var r := u.radius
+		Art.glow(ci, Vector2(r * 0.3, r * 0.42), r * 1.55, r * 1.4, Color(0, 0, 0, 0.62))
 	match u.kind:
 		Unit.Kind.HERO:
 			_draw_hero(ci, u)
@@ -185,28 +206,34 @@ func _draw_hero(ci: Layer, h: Hero) -> void:
 		up = sin(PI * (1.0 - h.air_t / h.air_total))
 	var fake := looks_friendly(h)
 	var look_team := team if fake else h.team
+	var light := Art.TEAM_LIGHT[look_team]
 	var at := Vector2(0, -70.0 * up)
-	var size := h.radius / 26.0 * (1.0 + 0.25 * up)
-	var ring_col := Color("8fe36b") if h == me else Art.TEAM_LIGHT[look_team]
-	ci.draw_arc(Vector2(0, h.radius * 0.45), h.radius * 1.2, 0, TAU, 32, Color(ring_col, 0.75 if h == me else 0.4), 3.0, true)
+	var size := h.radius / 26.0 * (1.08 + 0.25 * up)
+	if h == me:
+		Art.ring(ci, Vector2(0, 2), h.radius * 1.3, Color(Art.CREAM, 0.55), 1.6)
+	else:
+		Art.ring(ci, Vector2(0, 2), h.radius * 1.3, Color(light, 0.45), 1.4)
 	if h.uber_t > 0.0:
-		ci.draw_circle(at, h.radius + 13, Color(Art.TEAM_LIGHT[look_team], 0.55 + 0.2 * sin(time * 18.0)))
+		Art.glow(ci, at, h.radius * 2.6, h.radius * 2.6, Color(light, 0.85 + 0.15 * sin(time * 12.0)))
+		Art.ring(ci, at, h.radius + 11, Color(light.lightened(0.3), 0.8), 2.0)
 	if h.crit_t > 0.0 or h.buff_t > 0.0:
-		ci.draw_circle(at, h.radius + 9, Color(Art.GOLD, 0.35 + 0.12 * sin(time * 14.0)))
+		Art.glow(ci, at, h.radius * 2.2, h.radius * 2.2, Color(Art.GOLD, 0.55 + 0.12 * sin(time * 9.0)))
 	Art.hero(ci, at, va(h.aim), size, {
 		"cls": h.disguise if fake else h.cls, "items": h.disguise_items if fake else h.items, "team": look_team,
 		"flash": h.hit_flash, "walk": _walk.get(h.id, 0.0), "spin_angle": _spin.get(h.id, 0.0),
 		"swing": h.swing_t / 0.2, "charge": h.charge, "crit": h.crit_shots > 0 or h.shield_crit_t > 0.0 or h.crit_t > 0.0})
 	if h.jar_t > 0.0:
-		ci.draw_circle(at, h.radius + 3, Color(0.95, 0.85, 0.2, 0.35))
+		Art.glow(ci, at, h.radius * 1.6, h.radius * 1.6, Color(0.82, 0.7, 0.2, 0.6))
 	if h.milk_t > 0.0:
-		ci.draw_circle(at, h.radius + 3, Color(1, 1, 1, 0.35))
+		Art.glow(ci, at, h.radius * 1.6, h.radius * 1.6, Color(0.95, 0.95, 0.92, 0.55))
 	if h.stun_t > 0.0:
 		for i in 3:
-			ci.draw_circle(at + Vector2.from_angle(time * 6.0 + TAU * i / 3.0) * 24 + Vector2(0, -22), 5, Art.GOLD)
+			var a := time * 5.0 + TAU * i / 3.0
+			ci.draw_arc(at, h.radius + 5, a, a + 1.0, 10, Art.GOLD, 2.4, true)
 	if h.eat_t > 0.0:
-		Art.box(ci, -12, -52, 24, 8, Color("d9a05b"))
-		ci.draw_rect(Rect2(-12, -47, 24, 3), Art.GREEN)
+		Art.plate(ci, -11, -50, 22, 5, 2, Color("b98a55"))
+		Art.box(ci, -11, -45, 22, 2, Art.GREEN, 0.6)
+		Art.plate(ci, -11, -43, 22, 5, 2, Color("b98a55"))
 
 
 # --- map --------------------------------------------------------------------
@@ -216,139 +243,194 @@ func _side_team(view_y: float) -> int:
 
 
 func _draw_ground(ci: Layer) -> void:
-	var sand: Array[Color] = [Color("d8a873"), Color("a9b7b4")]     # RED desert, BLU concrete
-	var path: Array[Color] = [Color("e6bf8d"), Color("c0ccc8")]
-	var full := Rect2(Vector2(-900, -700), Arena.SIZE + Vector2(1800, 1400))
-	ci.draw_rect(full, Color("3a2f2a"))
+	ci.material = Ground.ground_material(world.arena, team == 0)
+	ci.draw_rect(Rect2(Vector2(-900, -700), Arena.SIZE + Vector2(1800, 1400)), Color.WHITE)
+
+
+## Worn paint on the ground: lane arrows, middle line, boss circle, bases.
+func _draw_paint(ci: Layer) -> void:
+	ci.material = Ground.material(Ground.PAINT_CODE)
 	var half := Arena.SIZE.y * 0.5
-	for part in 2:
-		var side := _side_team(0.0 if part == 0 else Arena.SIZE.y)
-		var y0 := part * half
-		ci.draw_rect(Rect2(0, y0, Arena.SIZE.x, half), sand[side])
-		for x in Arena.LANE_X:
-			ci.draw_rect(Rect2(x - 240, y0, 480, half), path[side])
-			for edge: float in [x - 240, x + 240]:
-				ci.draw_line(Vector2(edge, y0), Vector2(edge, y0 + half), sand[side].darkened(0.12), 5.0)
-	# soft tile pattern and small stones
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 5
-	for r in Arena.ROWS:
-		for c in Arena.COLS:
-			if (r + c) % 2 == 0:
-				ci.draw_rect(Rect2(c * 80, r * 80, 80, 80), Color(0, 0, 0, 0.022))
-			if rng.randf() < 0.16:
-				var side := _side_team(r * 80.0)
-				var p := Vector2(c * 80 + rng.randf() * 80, r * 80 + rng.randf() * 80)
-				Art.ellipse(ci, p, rng.randf_range(4, 9), rng.randf_range(3, 6), sand[side].darkened(rng.randf_range(0.08, 0.2)), 0.0)
-	# arrows on the lanes: which way to push
 	for x in Arena.LANE_X:
-		for y in range(1000, 5000, 400):
-			var col := Color(Art.TEAM[_side_team(y)], 0.16)
-			var a := Vector2(x, y)
-			ci.draw_polyline(PackedVector2Array([a + Vector2(-46, 26), a + Vector2(0, -20), a + Vector2(46, 26)]), col, 18.0)
-	# middle line and boss pit
+		for y in range(1000, 5000, 800):
+			var col := Color(Art.TEAM_LIGHT[_side_team(y)], 0.30)
+			for i in 2:
+				var a := Vector2(x, y + i * 26)
+				ci.draw_polyline(PackedVector2Array([a + Vector2(-30, 16), a + Vector2(0, -8), a + Vector2(30, 16)]), col, 8.0)
 	for i in 40:
-		ci.draw_rect(Rect2(i * 80 + 10, half - 4, 60, 8), Color(Art.CREAM, 0.45))
-	Art.ellipse(ci, Arena.BOSS_POS, 330, 330, Color("6f5670", 0.35), 0.0)
-	Art.ring(ci, Arena.BOSS_POS, 330, Color(Art.TEAM_DARK[2], 0.6), 8.0)
-	Art.ring(ci, Arena.BOSS_POS, 120, Color(Art.TEAM_DARK[2], 0.4), 6.0)
-	# bases
+		if absf(i * 80 + 40 - Arena.BOSS_POS.x) > 330.0:
+			ci.draw_rect(Rect2(i * 80 + 12, half - 2.5, 56, 5), Color(Art.CREAM, 0.5))
+	# boss circle: dark floor with a striped warning edge
+	Art.flat(ci, Arena.BOSS_POS, 322, 322, Color(0.12, 0.11, 0.14, 0.40))
+	Art.ring(ci, Arena.BOSS_POS, 326, Color(0.1, 0.1, 0.1, 0.6), 16.0)
+	for i in 48:
+		var a := TAU * i / 48.0
+		ci.draw_arc(Arena.BOSS_POS, 326, a, a + TAU / 96.0, 6, Color(Art.GOLD, 0.7), 14.0)
+	Art.ring(ci, Arena.BOSS_POS, 122, Color(Art.TEAM_LIGHT[2], 0.4), 3.0)
 	for t in 2:
 		var s := vp(Arena.spawn_pos(t))
-		Art.ellipse(ci, s, Arena.BASE_RADIUS, Arena.BASE_RADIUS, Color(Art.TEAM[t], 0.30), 0.0)
-		Art.ring(ci, s, Arena.BASE_RADIUS, Color(Art.TEAM_DARK[t], 0.8), 8.0)
+		Art.flat(ci, s, Arena.BASE_RADIUS, Arena.BASE_RADIUS, Color(Art.TEAM_DARK[t], 0.5))
+		Art.ring(ci, s, Arena.BASE_RADIUS, Color(Art.TEAM_LIGHT[t], 0.6), 5.0)
+		Art.ring(ci, s, Arena.BASE_RADIUS - 14, Color(Art.TEAM_LIGHT[t], 0.4), 1.6)
+
+
+## Ammo and health cabinets in the bases.
+func _draw_lockers(ci: CanvasItem) -> void:
+	for t in 2:
 		for dx: float in [-150.0, 150.0]:
-			var p := s + Vector2(dx, 100 if t == team else -100)
-			Art.box(ci, p.x - 34, p.y - 22, 68, 44, Art.TEAM_DARK[t], 4.0)
-			Art.box(ci, p.x - 28, p.y - 16, 56, 32, Art.CREAM, 0.0)
-			ci.draw_rect(Rect2(p.x - 4, p.y - 12, 8, 24), Art.TEAM[t])
-			ci.draw_rect(Rect2(p.x - 12, p.y - 4, 24, 8), Art.TEAM[t])
-	# water
-	for r in Arena.ROWS:
-		for c in Arena.COLS:
-			if world.arena.tile(c, r) == Arena.WATER:
-				var q := Rect2(c * 80, r * 80, 80, 80)
-				ci.draw_rect(q.grow(6), Color("6b5a49"))
-	for r in Arena.ROWS:
-		for c in Arena.COLS:
-			if world.arena.tile(c, r) == Arena.WATER:
-				ci.draw_rect(Rect2(c * 80, r * 80, 80, 80), Color("3f8f9e"))
-				ci.draw_line(Vector2(c * 80 + 14, r * 80 + 28), Vector2(c * 80 + 44, r * 80 + 28), Color(1, 1, 1, 0.3), 4.0)
-				ci.draw_line(Vector2(c * 80 + 38, r * 80 + 56), Vector2(c * 80 + 66, r * 80 + 56), Color(1, 1, 1, 0.2), 4.0)
+			var p := vp(Arena.spawn_pos(t)) + Vector2(dx, 100 if t == team else -100)
+			Art.glow(ci, p + Vector2(9, 14), 56, 42, Color(0, 0, 0, 0.55))
+			Art.plate(ci, p.x - 34, p.y - 22, 68, 44, 4, Art.TEAM[t], 1.4)
+			Art.plate(ci, p.x - 28, p.y - 16, 56, 32, 2, Color("b9b4a6"), 1.0)
+			ci.draw_rect(Rect2(p.x - 3, p.y - 10, 6, 20), Art.TEAM[t])
+			ci.draw_rect(Rect2(p.x - 10, p.y - 3, 20, 6), Art.TEAM[t])
 
 
-func _draw_walls(ci: Layer) -> void:
-	var top: Array[Color] = [Color("a5603f"), Color("7a93a4")]
-	var front: Array[Color] = [Color("6e3a28"), Color("4a6070")]
-	var a := world.arena
-	var up := Vector2(0, -WALL_H)
-	# frame around the map
+func _is_wall(c: int, r: int) -> bool:
+	return world.arena.tile(c, r) == Arena.WALL
+
+
+## Concrete edge around the map, and the cabinets in the bases.
+func _draw_edge(ci: Layer) -> void:
+	_draw_lockers(ci)
 	var s := Arena.SIZE
-	for q: Rect2 in [Rect2(-60, -60, 60, s.y + 120), Rect2(s.x, -60, 60, s.y + 120)]:
-		ci.draw_rect(q, Color("4a3a33"))
-	ci.draw_rect(Rect2(-60, -60, s.x + 120, 60), Color("4a3a33"))
-	ci.draw_rect(Rect2(-60, s.y, s.x + 120, 60), Color("4a3a33"))
+	for q: Rect2 in [Rect2(-46, -46, 46, s.y + 92), Rect2(s.x, -46, 46, s.y + 92), Rect2(-46, -46, s.x + 92, 46), Rect2(-46, s.y, s.x + 92, 46)]:
+		ci.draw_rect(q, Color("55534f"))
+	ci.draw_rect(Rect2(Vector2.ZERO, s), Color("2a2927"), false, 4.0)
+
+
+## One object on the roof of every bigger block.
+func _draw_roof_things(ci: Layer) -> void:
 	for r in Arena.ROWS:
-		var side := _side_team(r * 80.0)
 		for c in Arena.COLS:
-			if a.tile(c, r) != Arena.WALL:
+			if _is_wall(c, r) and not _is_wall(c - 1, r) and not _is_wall(c, r - 1) and _is_wall(c + 1, r) and _is_wall(c, r + 1) and _is_wall(c + 1, r + 1):
+				_roof_thing(ci, Vector2(c + 1, r + 1) * 80.0 - Vector2(0, WALL_H), (c * 5 + r * 3) % 3)
+
+
+func _draw_walls(ci: Layer, part: Rect2i) -> void:
+	var up := Vector2(0, -WALL_H)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9 + part.position.x + part.position.y * 100
+	for r in range(part.position.y, part.end.y):
+		var red := _side_team(r * 80.0) == 0
+		for c in range(part.position.x, part.end.x):
+			if not _is_wall(c, r):
 				continue
 			var p := Vector2(c, r) * 80.0
-			if a.tile(c, r + 1) != Arena.WALL:
-				ci.draw_rect(Rect2(p + Vector2(0, 80), Vector2(80, 12)), Color(0, 0, 0, 0.18))
-				ci.draw_rect(Rect2(p + Vector2(0, 80 - WALL_H), Vector2(80, WALL_H)), front[side])
-				for i in 3:
-					ci.draw_line(p + Vector2(20 + i * 20, 82 - WALL_H), p + Vector2(20 + i * 20, 79), front[side].darkened(0.25), 3.0)
-			ci.draw_rect(Rect2(p + up, Vector2(80, 80)), top[side].lightened(0.05 if (r + c) % 2 == 0 else 0.0))
-			if side == 0:
-				for i in 3:
-					ci.draw_line(p + up + Vector2(4, 20 + i * 20), p + up + Vector2(76, 20 + i * 20), top[side].darkened(0.13), 3.0)
+			if not _is_wall(c, r + 1):
+				_wall_front(ci, p + Vector2(0, 80 - WALL_H), red, rng)
+			if red:
+				# wooden roof: long boards of slightly different brown
+				for i in 5:
+					var wood := Color("7d5139").lerp(Color("5f3d2c"), rng.randf())
+					ci.draw_rect(Rect2(p + up + Vector2(i * 16, 0), Vector2(16, 80)), wood)
+					ci.draw_line(p + up + Vector2(i * 16, 0), p + up + Vector2(i * 16, 80), Color(0.1, 0.05, 0.03, 0.5), 1.4)
+					if rng.randf() < 0.4:
+						var y := rng.randf_range(10, 70)
+						ci.draw_line(p + up + Vector2(i * 16, y), p + up + Vector2(i * 16 + 16, y), Color(0.1, 0.05, 0.03, 0.5), 1.4)
 			else:
-				ci.draw_rect(Rect2(p + up + Vector2(12, 12), Vector2(56, 56)), top[side].lightened(0.1), false, 3.0)
-				for b: Vector2 in [Vector2(12, 12), Vector2(68, 12), Vector2(12, 68), Vector2(68, 68)]:
-					ci.draw_circle(p + up + b, 4.0, top[side].darkened(0.3))
-	# outlines last, only on outer edges
-	for r in Arena.ROWS:
-		for c in Arena.COLS:
-			if a.tile(c, r) != Arena.WALL:
+				# metal roof with ribs
+				ci.draw_rect(Rect2(p + up, Vector2(80, 80)), Color("5c6f7a"))
+				for i in 5:
+					ci.draw_rect(Rect2(p + up + Vector2(i * 16 + 2, 0), Vector2(3, 80)), Color(1, 1, 1, 0.11))
+					ci.draw_rect(Rect2(p + up + Vector2(i * 16 + 5, 0), Vector2(3, 80)), Color(0, 0, 0, 0.20))
+	# roof edges: a raised border, bright where the light comes from
+	for r in range(part.position.y, part.end.y):
+		var trim := Color("8f6a4c") if _side_team(r * 80.0) == 0 else Color("84949c")
+		for c in range(part.position.x, part.end.x):
+			if not _is_wall(c, r):
 				continue
-			var p := Vector2(c, r) * 80.0
-			var down := 0.0 if a.tile(c, r + 1) != Arena.WALL else -WALL_H
-			if a.tile(c, r - 1) != Arena.WALL:
-				ci.draw_line(p + up + Vector2(-2, 0), p + up + Vector2(82, 0), Art.INK, 4.0)
-			if a.tile(c, r + 1) != Arena.WALL:
-				ci.draw_line(p + Vector2(-2, 80), p + Vector2(82, 80), Art.INK, 4.0)
-				ci.draw_line(p + Vector2(0, 80 - WALL_H), p + Vector2(80, 80 - WALL_H), top[_side_team(r * 80.0)].lightened(0.25), 3.0)
-			if a.tile(c - 1, r) != Arena.WALL:
-				ci.draw_line(p + up, p + Vector2(0, 80 + down), Art.INK, 4.0)
-			if a.tile(c + 1, r) != Arena.WALL:
-				ci.draw_line(p + up + Vector2(80, 0), p + Vector2(80, 80 + down), Art.INK, 4.0)
+			var p := Vector2(c, r) * 80.0 + up
+			if not _is_wall(c, r + 1):
+				ci.draw_rect(Rect2(p + Vector2(0, 73), Vector2(80, 7)), trim.darkened(0.12))
+				ci.draw_rect(Rect2(p + Vector2(0, 71.5), Vector2(80, 1.5)), Color(0, 0, 0, 0.35))
+			if not _is_wall(c + 1, r):
+				ci.draw_rect(Rect2(p + Vector2(73, 0), Vector2(7, 80)), trim.darkened(0.28))
+			if not _is_wall(c - 1, r):
+				ci.draw_rect(Rect2(p, Vector2(7, 80)), trim)
+				ci.draw_rect(Rect2(p + Vector2(7, 0), Vector2(6, 80)), Color(0, 0, 0, 0.22))
+			if not _is_wall(c, r - 1):
+				ci.draw_rect(Rect2(p, Vector2(80, 7)), trim.lightened(0.14))
+				ci.draw_rect(Rect2(p + Vector2(0, 7), Vector2(80, 8)), Color(0, 0, 0, 0.24))
 
 
+func _wall_front(ci: Layer, p: Vector2, red: bool, rng: RandomNumberGenerator) -> void:
+	if red:
+		for i in 5:
+			ci.draw_rect(Rect2(p + Vector2(i * 16, 0), Vector2(16, WALL_H)), Color("71302a").lerp(Color("5a2723"), rng.randf()))
+			ci.draw_line(p + Vector2(i * 16, 0), p + Vector2(i * 16, WALL_H), Color(0, 0, 0, 0.4), 1.4)
+	else:
+		ci.draw_rect(Rect2(p, Vector2(80, WALL_H)), Color("35546a"))
+		for i in 8:
+			ci.draw_rect(Rect2(p + Vector2(i * 10, 0), Vector2(4, WALL_H)), Color(0, 0, 0, 0.18))
+	ci.draw_rect(Rect2(p, Vector2(80, 7)), Color(0, 0, 0, 0.30))
+	ci.draw_rect(Rect2(p + Vector2(0, WALL_H - 4), Vector2(80, 4)), Color(0, 0, 0, 0.38))
+
+
+func _roof_thing(ci: Layer, p: Vector2, kind: int) -> void:
+	Art.glow(ci, p + Vector2(9, 12), 44, 40, Color(0, 0, 0, 0.6))
+	match kind:
+		0:   # fan
+			Art.plate(ci, p.x - 24, p.y - 24, 48, 48, 4, Color("7f807b"))
+			Art.ellipse(ci, p, 17, 17, Color("2c2e30"))
+			for i in 4:
+				Art.turn(ci, Transform2D(TAU * i / 4.0 + 0.4, p))
+				Art.shape(ci, PackedVector2Array([Vector2(3, -2), Vector2(15, -6), Vector2(15, 3), Vector2(3, 2)]), Color("6d7073"), 0.6)
+			Art.unturn(ci)
+			Art.ellipse(ci, p, 4, 4, Color("8f9291"), 0.8)
+		1:   # hatch
+			Art.plate(ci, p.x - 22, p.y - 18, 44, 36, 3, Color("6b6a64"))
+			Art.plate(ci, p.x - 17, p.y - 13, 34, 26, 2, Color("7d7c75"), 0.8)
+			Art.limb(ci, p + Vector2(-6, 7), p + Vector2(6, 7), 1.6, Color("3a3b3c"), 0.6)
+		2:   # pipes
+			for y: float in [-9.0, 9.0]:
+				Art.limb(ci, p + Vector2(-24, y), p + Vector2(20, y), 5.0, Color("7b7a74"))
+				Art.ellipse(ci, p + Vector2(20, y), 7.5, 7.5, Color("8b8a83"))
+				Art.flat(ci, p + Vector2(20, y), 4, 4, Color("202224"))
+
+
+## Tall dry grass. All blades of one bush go to the graphics card as one list of triangles.
 func _draw_bush(ci: Layer, id: int) -> void:
 	var a := world.arena
-	var spots: Array[Vector3] = []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = id + 11
+	var tufts: Array[Vector2] = []
 	for r in Arena.ROWS:
 		for c in Arena.COLS:
 			if a.bush_ids[r * Arena.COLS + c] != id:
 				continue
-			for k: Vector2 in [Vector2(20, 18), Vector2(60, 22), Vector2(40, 42), Vector2(18, 62), Vector2(62, 60)]:
-				spots.append(Vector3(c * 80 + k.x + rng.randf_range(-5, 5), r * 80 + k.y + rng.randf_range(-5, 5), rng.randf_range(25, 32)))
-	for q in spots:
-		ci.draw_circle(Vector2(q.x, q.y + 5), q.z + 4, Color("23391d"))
-	for q in spots:
-		ci.draw_circle(Vector2(q.x, q.y + 3), q.z, Color("3f7a35"))
-	for q in spots:
-		ci.draw_circle(Vector2(q.x - 3, q.y - 5), q.z * 0.72, Color("5fa045"))
-	for q in spots:
-		ci.draw_circle(Vector2(q.x - 7, q.y - 11), q.z * 0.3, Color("8cc862"))
+			var p := Vector2(c * 80, r * 80)
+			Art.glow(ci, p + Vector2(48, 54), 82, 78, Color(0.05, 0.06, 0.03, 0.9))
+			for i in 25:
+				tufts.append(p + Vector2(i % 5, i / 5) * 16.0 + Vector2(8, 16) + Vector2(rng.randf_range(-11, 11), rng.randf_range(-9, 9)))
+	tufts.sort_custom(func(p: Vector2, q: Vector2) -> bool: return p.y < q.y)
+	var pts := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for t in tufts:
+		var red := _side_team(t.y + rng.randf_range(-70, 70)) == 0
+		var low := Color("2b3019") if red else Color("1d2d20")
+		var tip := (Color("8f8a4c") if red else Color("66814f")).lerp(Color("6c7038") if red else Color("46653f"), rng.randf())
+		for i in 8:
+			var lean := lerpf(-1.05, 1.05, (i + rng.randf()) / 8.0)
+			var dir := Vector2.from_angle(-PI * 0.5 + lean)
+			var side := dir.orthogonal() * rng.randf_range(2.4, 4.0)
+			var foot := t + Vector2(lean * 5.0, 0)
+			var mid := foot + dir * rng.randf_range(12, 22)
+			var top := mid + (dir + Vector2(lean * 0.4, 0.15)) * rng.randf_range(10, 23)
+			var n := pts.size()
+			var bright := tip.lightened(0.10) if lean < 0.0 else tip.darkened(0.16)
+			pts.append_array([foot - side, foot + side, mid + side * 0.8, mid - side * 0.8, top])
+			cols.append_array([low, low, low.lerp(bright, 0.6), low.lerp(bright, 0.75), bright])
+			idx.append_array([n, n + 1, n + 2, n, n + 2, n + 3, n + 3, n + 2, n + 4])
+	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), idx, pts, cols)
 
 
 # --- things on the floor, bullets -------------------------------------------
 
 func _draw_floor_fx(ci: Layer) -> void:
+	for s in _scorch:
+		Art.glow(ci, s.p, s.r, s.r, Color(0.05, 0.04, 0.04, 0.6 * minf(1.0, s.t / 4.0)))
 	for t in 2:
 		var ready := false
 		for h in world.heroes:
@@ -357,18 +439,19 @@ func _draw_floor_fx(ci: Layer) -> void:
 		Art.pad(ci, vp(Arena.pad_pos(t)), t, time, ready)
 	for u in world.units:
 		if u.alive and u.kind == Unit.Kind.DISPENSER and u.build_t <= 0.0 and can_see(u):
-			Art.ring(ci, vp(u.pos), 200, Color(Art.TEAM_LIGHT[u.team], 0.3), 4.0)
+			Art.ring(ci, vp(u.pos), 200, Color(Art.TEAM_LIGHT[u.team], 0.3), 1.6)
 	var b := world.boss
 	if b != null and b.windup > 0.0:
 		var k := 1.0 - b.windup / 0.9
-		ci.draw_circle(vp(b.pos), 240, Color(1, 0.25, 0.15, 0.22))
-		ci.draw_circle(vp(b.pos), 240 * k, Color(1, 0.25, 0.15, 0.3))
-		Art.ring(ci, vp(b.pos), 240, Color(1, 0.35, 0.2, 0.9), 6.0)
+		var red := Art.DANGER
+		Art.flat(ci, vp(b.pos), 240, 240, Color(red, 0.16))
+		Art.flat(ci, vp(b.pos), 240 * k, 240 * k, Color(red, 0.20))
+		Art.ring(ci, vp(b.pos), 240, Color(red, 0.95), 3.0)
 	# enemy tower range, when close to it
 	for t in world.towers:
 		if t.alive and t.team != team and me.alive and me.pos.distance_to(t.pos) < World.TOWER_RANGE + 260.0:
 			var hot := t.target == me
-			Art.ring(ci, vp(t.pos), World.TOWER_RANGE + me.radius, Color(1, 0.3, 0.2, 0.8 if hot else 0.35), 6.0 if hot else 4.0)
+			Art.ring(ci, vp(t.pos), World.TOWER_RANGE + me.radius, Color(Art.DANGER, 0.9 if hot else 0.4), 3.0 if hot else 1.8)
 	for p in world.projs:
 		if p.stuck:
 			_draw_sticky(ci, vp(p.pos), p)
@@ -376,39 +459,46 @@ func _draw_floor_fx(ci: Layer) -> void:
 
 
 func _draw_sticky(ci: Layer, at: Vector2, p: Proj) -> void:
+	Art.glow(ci, at + Vector2(4, 5), 20, 18, Color(0, 0, 0, 0.55))
 	for i in 6:
-		var d := Vector2.from_angle(TAU * i / 6.0)
-		ci.draw_line(at + d * 8, at + d * 16, Art.INK, 4.0)
-	Art.ellipse(ci, at, 11, 11, Color("5a6140"))
-	var armed := p.age > 0.55
-	ci.draw_circle(at, 4.5, Art.TEAM_LIGHT[p.team] if armed and fmod(time, 0.6) < 0.4 else Art.TEAM_DARK[p.team])
+		var d := Vector2.from_angle(TAU * i / 6.0 + p.pos.x)
+		Art.limb(ci, at + d * 7, at + d * 13, 1.6, Art.GUNMETAL, 0.7)
+	Art.ellipse(ci, at, 9.5, 9.5, Color("50563c"))
+	var on := p.age > 0.55 and fmod(time, 0.6) < 0.4
+	ci.draw_circle(at, 3.0, Art.TEAM_LIGHT[p.team] if on else Art.TEAM_DARK[p.team])
+	if on:
+		Art.glow(ci, at, 16, 16, Color(Art.TEAM_LIGHT[p.team], 0.6))
 	if p.owner == me:
-		Art.ring(ci, at, p.splash, Color(Art.TEAM_LIGHT[team], 0.16), 3.0)
+		Art.ring(ci, at, p.splash, Color(Art.TEAM_LIGHT[team], 0.22), 1.2)
 
 
-## Soft shape that shows where the player's shot will go.
+## Thin lines that show where the player's shot will go.
 func _draw_aim(ci: Layer) -> void:
 	if not me.alive or frozen or me.air_t > 0.0:
 		return
 	var w := me.wpn
 	var from := smooth(me)
 	var aim := (mouse_view() - from).angle()
-	var col := Color(1, 1, 1, 0.10)
+	var near := Color(Art.CREAM, 0.05)
+	var far := Color(Art.CREAM, 0.42)
 	match String(w.kind):
 		"pellets", "flame", "melee":
 			var half: float = (w.arc if w.kind == "melee" else w.spread * (1.0 if w.kind == "flame" else 0.5)) * (0.5 if w.kind == "melee" else 1.0) + 0.03
-			var pts := PackedVector2Array([from])
-			for i in 11:
-				pts.append(from + Vector2.from_angle(aim + lerpf(-half, half, i / 10.0)) * float(w.range))
-			ci.draw_colored_polygon(pts, col)
+			var reach: float = w.range
+			for side: float in [-half, half]:
+				var d := Vector2.from_angle(aim + side)
+				ci.draw_polyline_colors(PackedVector2Array([from + d * reach * 0.45, from + d * reach]), PackedColorArray([near, far]), 1.4, true)
+			ci.draw_arc(from, reach, aim - half, aim + half, 24, far, 1.4, true)
 		_:
 			var reach: float = w.range
 			if w.kind == "sticky":
 				reach = minf(reach, from.distance_to(mouse_view()))
 			var end := vp(world.arena.raycast(me.pos, vp(from + Vector2.from_angle(aim) * reach)))
-			ci.draw_line(from + Vector2.from_angle(aim) * me.radius, end, col, 14.0)
+			var d := Vector2.from_angle(aim)
+			ci.draw_polyline_colors(PackedVector2Array([from + d * me.radius * 2.0, end]), PackedColorArray([near, far]), 1.4, true)
+			ci.draw_line(end - d.orthogonal() * 7, end + d.orthogonal() * 7, far, 1.4, true)
 			if w.has("splash"):
-				Art.ring(ci, end, w.splash, Color(1, 1, 1, 0.16), 4.0)
+				Art.ring(ci, end, w.splash, Color(Art.CREAM, 0.22), 1.4)
 
 
 func _draw_shots(ci: Layer) -> void:
@@ -420,52 +510,91 @@ func _draw_shots(ci: Layer) -> void:
 		var dir := Vector2.from_angle(va(p.vel.angle()))
 		var c := Art.TEAM_LIGHT[p.team]
 		match p.kind:
-			"pellet":
-				ci.draw_line(at - dir * 16, at, Color("fff0b0") if not p.crit else c, 4.0)
-			"bullet":
-				ci.draw_line(at - dir * 22, at, Color("ffe08a"), 4.0)
 			"syringe":
-				ci.draw_line(at - dir * 14, at, Art.INK, 7.0)
-				ci.draw_line(at - dir * 13, at - dir, Color("d6f5c0"), 4.0)
+				Art.limb(ci, at - dir * 13, at, 1.7, Color("b9cfa4"), 0.8)
 			"bolt", "arrow":
-				ci.draw_line(at - dir * 34, at + dir * 4, Art.INK, 8.0)
-				ci.draw_line(at - dir * 32, at + dir * 2, Art.CREAM if p.kind == "arrow" else c, 4.0)
+				Art.limb(ci, at - dir * 32, at, 1.3, Color("a58a62") if p.kind == "arrow" else c, 0.8)
+				Art.limb(ci, at, at + dir * 5, 1.9, Art.STEEL, 0.8)
+				Art.limb(ci, at - dir * 33, at - dir * 26, 2.6, Art.TEAM[p.team], 0.6)
 			"rocket", "bossrocket":
-				ci.draw_circle(at - dir * 20, randf_range(7, 11), Color("ffb23e"))
-				ci.draw_line(at - dir * 17, at + dir * 11, Art.INK, 17.0)
-				ci.draw_line(at - dir * 14, at + dir * 6, Art.TEAM[p.team], 11.0)
-				ci.draw_line(at + dir * 5, at + dir * 9, Art.CREAM, 10.0)
-			"flare":
-				ci.draw_circle(at, 12, Color("ff7a2e"))
-				ci.draw_circle(at, 6, Color("fff0a0"))
-			"flame":
-				var k := 1.0 - p.left / p.total
-				ci.draw_circle(at, 8 + 20 * k, Color(1.0, lerpf(0.75, 0.3, k), 0.12, 0.75 * (1.0 - k * 0.75)))
-				ci.draw_circle(at, 4 + 9 * k, Color(1.0, 0.92, 0.5, 0.8 * (1.0 - k)))
+				Art.limb(ci, at - dir * 15, at + dir * 5, 4.2, Color("6a6d5c"))
+				Art.limb(ci, at + dir * 4, at + dir * 9, 3.4, Art.TEAM[p.team])
+				Art.limb(ci, at - dir * 16, at - dir * 12, 6.0, Art.GUNMETAL, 0.8)
 			"shell":
-				ci.draw_circle(at, 13, Art.INK)
-				ci.draw_circle(at, 10, c)
+				Art.limb(ci, at - dir * 8, at + dir * 6, 5.0, Art.GUNMETAL)
 			"sticky":
-				Art.ellipse(ci, at, 10, 10, Color("5a6140"))
-				ci.draw_circle(at, 4, c)
+				Art.ellipse(ci, at, 9, 9, Color("50563c"))
+				ci.draw_circle(at, 3, c)
 			"grenade", "jarate", "milk":
 				var k := 1.0 - p.lob_t / p.lob_total
 				var high := at + Vector2(0, -sin(k * PI) * 110.0)
-				Art.ellipse(ci, at, 9, 6, Color(0, 0, 0, 0.3), 0.0)
-				var col: Color = {"grenade": Art.TEAM[p.team], "jarate": Color("f0c92e"), "milk": Color.WHITE}[p.kind]
-				Art.ellipse(ci, high, 10, 10, col)
+				Art.glow(ci, at, 17, 13, Color(0, 0, 0, 0.6))
+				if p.kind == "grenade":
+					Art.ellipse(ci, high, 8, 8, Color("4c5340"))
+					ci.draw_line(high - Vector2(7, 0), high + Vector2(7, 0), c, 2.4)
+				else:
+					var spin := Vector2.from_angle(time * 11.0)
+					Art.limb(ci, high - spin * 4, high + spin * 4, 6.0, Color("c2a233") if p.kind == "jarate" else Color("dfddd4"))
+					Art.limb(ci, high + spin * 9, high + spin * 11, 3.4, Art.STEEL)
+
+
+## Everything that gives light: fire, bullets, flashes. Colors here are added to the picture.
+func _draw_glow(ci: Layer) -> void:
+	var f := 1.0 if frozen else Engine.get_physics_interpolation_fraction()
+	for p in world.projs:
+		if p.stuck or p.dead:
+			continue
+		var at := vp(p.prev_pos.lerp(p.pos, f))
+		var dir := Vector2.from_angle(va(p.vel.angle()))
+		match p.kind:
+			"pellet", "bullet":
+				var c := Color("ffcf87") if not p.crit else Art.TEAM_LIGHT[p.team]
+				ci.draw_polyline_colors(PackedVector2Array([at - dir * 30, at]), PackedColorArray([Color(c, 0.0), c]), 2.4, true)
+			"rocket", "bossrocket", "shell":
+				Art.glow(ci, at - dir * 19, 24, 24, Color(1.0, 0.55, 0.2, randf_range(0.6, 0.9)))
+				Art.glow(ci, at - dir * 17, 9, 9, Color(1.0, 0.9, 0.6, 0.9))
+			"flare":
+				Art.glow(ci, at, 32, 32, Color(1.0, 0.4, 0.15, 0.85))
+				Art.glow(ci, at, 10, 10, Color(1.0, 0.95, 0.7))
+			"flame":
+				var k := 1.0 - p.left / p.total
+				var r := 22.0 + 38.0 * k
+				Art.glow(ci, at, r, r, Color(1.0, lerpf(0.58, 0.22, k), lerpf(0.2, 0.04, k), 0.62 * (1.0 - k * k)))
+				Art.glow(ci, at, r * 0.45, r * 0.45, Color(1.0, 0.85, 0.5, 0.5 * (1.0 - k)))
+	for b in _bits:
+		var k: float = b.t / b.max
+		if b.kind == HOT:
+			Art.glow(ci, b.p, b.s * 1.7, b.s * 1.7, Color(b.c, b.c.a * k))
+		elif b.kind == SPARK:
+			ci.draw_line(b.p - b.v * 0.035, b.p, Color(b.c, b.c.a * k), 1.6, true)
+	for m in _marks:
+		if m.kind == "tracer":
+			var k: float = m.t / m.max
+			ci.draw_line(m.a, m.b, Color(m.c, k * 0.7), m.w * k + 0.8, true)
+			ci.draw_line(m.a, m.b, Color(1, 0.95, 0.85, k), m.w * k * 0.35 + 0.4, true)
 
 
 # --- effects ----------------------------------------------------------------
 
-func _bit(pos: Vector2, vel: Vector2, life: float, size: float, col: Color, grow := 0.0) -> void:
+func _bit(pos: Vector2, vel: Vector2, life: float, size: float, col: Color, grow := 0.0, kind := SMOKE) -> void:
 	if _bits.size() < 500:
-		_bits.append({"p": pos, "v": vel, "t": life, "max": life, "s": size, "c": col, "g": grow})
+		_bits.append({"p": pos, "v": vel, "t": life, "max": life, "s": size, "c": col, "g": grow, "kind": kind})
 
 
-func _burst(pos: Vector2, n: int, speed: float, life: float, size: float, col: Color, grow := 0.0) -> void:
+func _burst(pos: Vector2, n: int, speed: float, life: float, size: float, col: Color, grow := 0.0, kind := SMOKE) -> void:
 	for i in n:
-		_bit(pos, Vector2.from_angle(randf() * TAU) * speed * randf_range(0.3, 1.0), life * randf_range(0.6, 1.0), size * randf_range(0.6, 1.2), col, grow)
+		_bit(pos, Vector2.from_angle(randf() * TAU) * speed * randf_range(0.3, 1.0), life * randf_range(0.6, 1.0), size * randf_range(0.6, 1.2), col, grow, kind)
+
+
+## Fire, smoke, sparks and a black spot on the ground. size 1.0 = a rocket.
+func _explode(at: Vector2, size: float) -> void:
+	_bit(at, Vector2.ZERO, 0.12, 80.0 * size, Color(1.0, 0.86, 0.6, 0.8), 0.0, HOT)
+	_burst(at, 12, 230.0 * size, 0.42, 34.0 * size, Color(1.0, 0.42, 0.16, 0.55), 30.0, HOT)
+	_burst(at, 12, 170.0 * size, 1.1, 26.0 * size, Color(0.13, 0.12, 0.12, 0.6), 36.0)
+	_burst(at, 16, 720.0 * size, 0.45, 2.0, Color(1.0, 0.75, 0.4), 0.0, SPARK)
+	_scorch.append({"p": at, "r": 62.0 * size, "t": 12.0})
+	if _scorch.size() > 40:
+		_scorch.pop_front()
 
 
 func _mark(kind: String, life: float, data: Dictionary) -> void:
@@ -475,7 +604,7 @@ func _mark(kind: String, life: float, data: Dictionary) -> void:
 	_marks.append(data)
 
 
-func say(pos: Vector2, s: String, col: Color, size := 22, life := 0.9) -> void:
+func say(pos: Vector2, s: String, col: Color, size := 20, life := 0.9) -> void:
 	_texts.append({"p": pos + Vector2(randf_range(-10, 10), -40), "s": s, "c": col, "size": size, "t": life, "max": life})
 
 
@@ -489,11 +618,10 @@ func consume(events: Array[Dictionary]) -> void:
 			"shot":
 				_on_shot(e, at, far)
 			"tracer":
-				_mark("tracer", 0.35 if e.big else 0.09, {"a": vp(e.a), "b": vp(e.b), "c": Art.TEAM_LIGHT[e.team], "w": 9.0 if e.big else 4.0})
+				_mark("tracer", 0.35 if e.big else 0.09, {"a": vp(e.a), "b": vp(e.b), "c": Art.TEAM_LIGHT[e.team], "w": 5.0 if e.big else 2.4})
 			"boom":
-				_mark("ring", 0.32, {"p": at, "r": e.r, "c": Color("ffd98a")})
-				_burst(at, 10, 260.0, 0.45, 20.0, Color("ff9a35"), 24.0)
-				_burst(at, 7, 140.0, 0.8, 18.0, Color(0.25, 0.2, 0.18, 0.55), 34.0)
+				_mark("ring", 0.25, {"p": at, "r": e.r, "c": Color("e8c898")})
+				_explode(at, clampf(e.r / 130.0, 0.6, 1.6))
 				sfx.play("boom", far, 1.15 if e.r < 100 else 0.95)
 				if far < 700.0:
 					shake = maxf(shake, 9.0 * (1.0 - far / 700.0))
@@ -513,7 +641,7 @@ func consume(events: Array[Dictionary]) -> void:
 				_mark("ring", 0.5, {"p": at, "r": e.r, "c": Art.GOLD})
 				sfx.play("horn", far, 1.4)
 			"splash":
-				var col := Color("f0c92e", 0.7) if e.kind == "jarate" else Color(1, 1, 1, 0.7)
+				var col := Color(0.76, 0.64, 0.2, 0.6) if e.kind == "jarate" else Color(0.9, 0.9, 0.87, 0.6)
 				_burst(at, 18, e.r * 2.2, 0.5, 16.0, col, 8.0)
 				_mark("ring", 0.35, {"p": at, "r": e.r, "c": col})
 				sfx.play("hurt", far, 1.6)
@@ -525,30 +653,31 @@ func consume(events: Array[Dictionary]) -> void:
 					say(at, "+AMMO", Art.GOLD, 20, 0.6)
 					sfx.play("ammo", far)
 			"backstab":
-				say(at, "BACKSTAB!", Art.GOLD, 34, 1.3)
+				say(at, "BACKSTAB", Art.GOLD, 28, 1.3)
 			"block":
-				_burst(at, 5, 220.0, 0.25, 6.0, Art.CREAM)
+				_burst(at, 6, 420.0, 0.25, 2.0, Art.CREAM, 0.0, SPARK)
 			"immune":
 				if far < 900.0 and randf() < 0.15:
 					say(at + Vector2(0, -50), "LOCKED: break the tower in front first", Art.CREAM, 20)
 			"spark":
-				_burst(at, 3, 160.0, 0.2, 4.0, Color("ffe08a"))
+				_burst(at, 4, 380.0, 0.2, 2.0, Color(1.0, 0.8, 0.5), 0.0, SPARK)
 			"dash":
-				_burst(at, 9, 130.0, 0.4, 13.0, Color(1, 1, 1, 0.5), 10.0)
+				_burst(at, 9, 130.0, 0.5, 14.0, Color(0.75, 0.7, 0.62, 0.4), 16.0)
 				sfx.play("dash", far)
 			"land":
-				_burst(at, 10, 200.0, 0.35, 11.0, Color(0.9, 0.8, 0.65, 0.7), 14.0)
+				_burst(at, 10, 200.0, 0.35, 11.0, Color(0.7, 0.62, 0.5, 0.5), 20.0)
 			"build":
 				sfx.play("build", far)
 			"teleport":
-				_burst(at, 22, 220.0, 0.6, 9.0, Art.TEAM_LIGHT[team])
+				_burst(at, 22, 220.0, 0.6, 9.0, Art.TEAM_LIGHT[team], 0.0, HOT)
 				sfx.play("warp", far)
 
 
 func _on_shot(e: Dictionary, at: Vector2, far: float) -> void:
 	var kind: String = e.kind
-	if kind != "flame" and kind != "throw":
-		_bit(at, Vector2.ZERO, 0.06, 15 if kind != "sentry" else 9, Color("fff2b8"))
+	if kind not in ["flame", "throw", "bow", "bolt"]:
+		_bit(at, Vector2.ZERO, 0.07, 26 if kind != "sentry" else 16, Color(1.0, 0.78, 0.45), 0.0, HOT)
+		_bit(at, Vector2(randf_range(-20, 20), -25), 0.4, 8, Color(0.7, 0.7, 0.68, 0.22), 26.0)
 	match kind:
 		"rocket", "sticky", "tower": sfx.play("rocket", far, 1.0 if kind != "sticky" else 1.5)
 		"rifle": sfx.play("rifle", far)
@@ -571,7 +700,7 @@ func _on_hit(e: Dictionary, at: Vector2, far: float) -> void:
 			open.p = at + Vector2(0, -44)
 			if e.crit: open.c = Art.GOLD
 		else:
-			say(at, str(roundi(e.amt)), Art.GOLD if e.crit else Art.CREAM, 30 if e.crit else 25, 0.8)
+			say(at, str(roundi(e.amt)), Art.GOLD if e.crit else Art.CREAM, 27 if e.crit else 21, 0.8)
 			var n: Dictionary = _texts[-1]
 			n.total = e.amt
 			_numbers[e.id] = n
@@ -580,23 +709,24 @@ func _on_hit(e: Dictionary, at: Vector2, far: float) -> void:
 		sfx.play("hurt", 0.0)
 		shake = maxf(shake, minf(10.0, e.amt * 0.12))
 	if e.amt >= 3.0 and far < 1300.0:
-		_burst(at, 2, 190.0, 0.25, 5.0, Color("ffe08a") if e.team == 2 or e.src < 0 else Art.TEAM_LIGHT[e.team])
+		_burst(at, 3, 340.0, 0.22, 2.0, Color(1.0, 0.8, 0.5) if e.team == 2 or e.src < 0 else Art.TEAM_LIGHT[e.team], 0.0, SPARK)
 
 
 func _on_death(e: Dictionary, at: Vector2, far: float) -> void:
 	var c := Art.TEAM[e.team]
 	match e.kind:
 		Unit.Kind.HERO:
-			_burst(at, 22, 330.0, 0.7, 11.0, c)
-			_burst(at, 8, 120.0, 0.7, 16.0, Color(1, 1, 1, 0.5), 20.0)
+			_burst(at, 16, 300.0, 0.8, 4.0, c, 0.0, CHIP)
+			_burst(at, 10, 90.0, 0.9, 22.0, Color(c.darkened(0.4), 0.5), 24.0)
 			sfx.play("die", far)
 		Unit.Kind.MINION:
-			_burst(at, 8, 240.0, 0.45, 7.0, Art.STEEL)
-			_burst(at, 3, 200.0, 0.4, 7.0, c)
+			_burst(at, 9, 260.0, 0.6, 4.0, Art.STEEL_DARK, 0.0, CHIP)
+			_burst(at, 8, 420.0, 0.3, 2.0, Color(1.0, 0.75, 0.4), 0.0, SPARK)
+			_burst(at, 3, 60.0, 0.8, 15.0, Color(0.15, 0.14, 0.14, 0.5), 22.0)
 		_:
-			_burst(at, 40, 480.0, 1.0, 18.0, Color("ff9a35"), 20.0)
-			_burst(at, 24, 420.0, 1.1, 14.0, Art.STEEL)
-			_mark("ring", 0.6, {"p": at, "r": e.radius * 4.0, "c": Color("ffd98a")})
+			_explode(at, 2.2)
+			_burst(at, 34, 520.0, 1.2, 8.0, Art.STEEL_DARK, 0.0, CHIP)
+			_mark("ring", 0.5, {"p": at, "r": e.radius * 4.0, "c": Color("e8c898")})
 			sfx.play("boom", far, 0.7)
 			if far < 1300.0:
 				shake = maxf(shake, 16.0)
@@ -610,6 +740,8 @@ func _step_fx(dt: float) -> void:
 		b.s += b.g * dt
 	for m in _marks:
 		m.t -= dt
+	for s in _scorch:
+		s.t -= dt
 	for s in _texts:
 		s.t -= dt
 		s.p.y -= 46.0 * dt
@@ -617,12 +749,16 @@ func _step_fx(dt: float) -> void:
 	_bits = _bits.filter(on)
 	_marks = _marks.filter(on)
 	_texts = _texts.filter(on)
+	_scorch = _scorch.filter(on)
+	for p in world.projs:
+		if p.kind in ["rocket", "bossrocket"] and not p.dead and not frozen and randf() < dt * 45.0:
+			_bit(vp(p.pos) - Vector2.from_angle(va(p.vel.angle())) * 22.0, Vector2(randf_range(-14, 14), randf_range(-14, 14)), 0.6, 7, Color(0.62, 0.61, 0.6, 0.4), 18.0)
 	# fire and healing leave small particles
 	for u in world.units:
 		if not u.alive or not can_see(u):
 			continue
 		if u.burn_t > 0.0 and randf() < dt * 22.0:
-			_bit(smooth(u) + Vector2(randf_range(-14, 14), randf_range(-14, 14)), Vector2(0, -90), 0.45, 9, Color("ff9a35", 0.85))
+			_bit(smooth(u) + Vector2(randf_range(-14, 14), randf_range(-14, 14)), Vector2(0, -90), 0.45, 11, Color(1.0, 0.5, 0.16, 0.85), 0.0, HOT)
 	for h in world.heroes:
 		if h.beam != null and h.alive and randf() < dt * 14.0:
 			var q := smooth(h.beam) + Vector2(randf_range(-20, 20), randf_range(-16, 16))
@@ -630,6 +766,14 @@ func _step_fx(dt: float) -> void:
 
 
 func _draw_fx(ci: Layer) -> void:
+	for b in _bits:
+		var k: float = b.t / b.max
+		if b.kind == SMOKE:
+			Art.glow(ci, b.p, b.s * 1.6, b.s * 1.6, Color(b.c, b.c.a * k))
+		elif b.kind == CHIP:
+			ci.draw_set_transform(b.p, b.t * 14.0 + b.s, Vector2.ONE)
+			ci.draw_rect(Rect2(-b.s, -b.s * 0.5, b.s * 2.0, b.s), Color(b.c, minf(1.0, k * 2.0)))
+			ci.draw_set_transform_matrix(Transform2D.IDENTITY)
 	for h in world.heroes:
 		if not h.alive or not can_see(h):
 			continue
@@ -638,43 +782,47 @@ func _draw_fx(ci: Layer) -> void:
 			var b := smooth(h.beam)
 			var mid := (a + b) * 0.5 + Vector2.from_angle(va(h.aim)) * a.distance_to(b) * 0.25
 			var pts := PackedVector2Array()
-			for i in 17:
-				var k := i / 16.0
-				pts.append(a.lerp(mid, k).lerp(mid.lerp(b, k), k) + Vector2(0, sin(k * 14.0 - time * 14.0) * 4.0))
-			ci.draw_polyline(pts, Color(Art.TEAM[h.team], 0.45), 17.0)
-			ci.draw_polyline(pts, Color(Art.TEAM_LIGHT[h.team].lightened(0.3), 0.9), 6.0)
+			for i in 25:
+				var k := i / 24.0
+				pts.append(a.lerp(mid, k).lerp(mid.lerp(b, k), k) + Vector2(0, sin(k * 14.0 - time * 14.0) * 3.0))
+			ci.draw_polyline(pts, Color(Art.TEAM_LIGHT[h.team], 0.16), 15.0, true)
+			ci.draw_polyline(pts, Color(Art.TEAM_LIGHT[h.team], 0.32), 7.0, true)
+			ci.draw_polyline(pts, Color(Art.TEAM_LIGHT[h.team].lightened(0.45), 0.9), 2.0, true)
 		if h.scoped:
 			var from := h.pos + Vector2.from_angle(h.aim) * 60.0
 			var to := world.arena.raycast(h.pos, h.pos + Vector2.from_angle(h.aim) * float(h.wpn.range))
-			ci.draw_line(vp(from), vp(to), Color(Art.TEAM_LIGHT[h.team], 0.25 + 0.5 * h.charge), 2.0 + 2.5 * h.charge)
-			ci.draw_circle(vp(to), 5.0 + 4.0 * h.charge, Art.TEAM_LIGHT[h.team])
+			ci.draw_line(vp(from), vp(to), Color(Art.TEAM_LIGHT[h.team], 0.2 + 0.5 * h.charge), 1.0 + 1.2 * h.charge, true)
+			ci.draw_circle(vp(to), 2.5 + 2.0 * h.charge, Art.TEAM_LIGHT[h.team].lightened(0.3))
+			Art.glow(ci, vp(to), 16, 16, Color(Art.TEAM_LIGHT[h.team], 0.7))
 	for m in _marks:
 		var k: float = m.t / m.max
 		match m.kind:
 			"ring":
-				Art.ring(ci, m.p, m.r * (1.0 - k * 0.55), Color(m.c, k * 0.9), 4.0 + 12.0 * k)
+				Art.ring(ci, m.p, m.r * (1.0 - k * 0.45), Color(m.c, k * 0.55), 1.5 + 4.0 * k)
 			"arc":
-				ci.draw_arc(m.p, m.r * 0.72, m.a - m.w * 0.5, m.a + m.w * 0.5, 18, Color(m.c, k * 0.75), m.r * 0.4 * k + 4.0)
-			"tracer":
-				ci.draw_line(m.a, m.b, Color(m.c, k), m.w * k + 1.0)
-				ci.draw_line(m.a, m.b, Color(1, 1, 1, k), m.w * k * 0.4 + 0.5)
+				ci.draw_arc(m.p, m.r * 0.8, m.a - m.w * 0.5, m.a + m.w * 0.5, 24, Color(m.c, k * 0.28), m.r * 0.3 * k + 2.0, true)
+				ci.draw_arc(m.p, m.r * 0.94, m.a - m.w * 0.5, m.a + m.w * 0.5, 24, Color(m.c, k * 0.8), 1.8, true)
 			"plus":
-				var p: Vector2 = m.p + Vector2(0, -(1.0 - k) * 34.0)
-				ci.draw_rect(Rect2(p.x - 2.5, p.y - 7, 5, 14), Color(m.c, k))
-				ci.draw_rect(Rect2(p.x - 7, p.y - 2.5, 14, 5), Color(m.c, k))
-	for b in _bits:
-		var k: float = b.t / b.max
-		ci.draw_circle(b.p, b.s * (0.5 + 0.5 * k), Color(b.c, b.c.a * k))
+				var p: Vector2 = m.p + Vector2(0, -(1.0 - k) * 30.0)
+				ci.draw_rect(Rect2(p.x - 1.3, p.y - 5, 2.6, 10), Color(m.c, k * 0.9))
+				ci.draw_rect(Rect2(p.x - 5, p.y - 1.3, 10, 2.6), Color(m.c, k * 0.9))
 
 
 # --- health bars and names --------------------------------------------------
 
-func _bar(ci: Layer, c: Vector2, w: float, h: float, part: float, col: Color, extra := 0.0) -> void:
-	ci.draw_rect(Rect2(c.x - w * 0.5 - 3, c.y - 3, w + 6, h + 6), Art.INK)
-	ci.draw_rect(Rect2(c.x - w * 0.5, c.y, w, h), Color("4a3a36"))
-	ci.draw_rect(Rect2(c.x - w * 0.5, c.y, w * clampf(part, 0, 1), h), col)
+## ticks: a thin mark after every 50 health, so the player can read how strong a hero is.
+func _bar(ci: Layer, c: Vector2, w: float, h: float, part: float, col: Color, extra := 0.0, ticks := 0.0) -> void:
+	ci.draw_rect(Rect2(c.x - w * 0.5 - 1.5, c.y - 1.5, w + 3, h + 3), Color(0.06, 0.06, 0.07, 0.85))
+	var full := w * clampf(part, 0, 1)
+	ci.draw_rect(Rect2(c.x - w * 0.5, c.y, full, h), col)
+	ci.draw_rect(Rect2(c.x - w * 0.5, c.y + h * 0.6, full, h * 0.4), Color(0, 0, 0, 0.18))
 	if extra > 0.0:
 		ci.draw_rect(Rect2(c.x - w * 0.5, c.y, w * minf(extra, 1.0), h * 0.4), Color(1, 1, 1, 0.75))
+	if ticks > 0.0:
+		var x := 50.0 / ticks * w
+		while x < w - 1.0:
+			ci.draw_rect(Rect2(c.x - w * 0.5 + x, c.y, 1.0, h), Color(0.06, 0.06, 0.07, 0.7))
+			x += 50.0 / ticks * w
 
 
 func _draw_bars(ci: Layer) -> void:
@@ -682,57 +830,56 @@ func _draw_bars(ci: Layer) -> void:
 		if not u.alive or not can_see(u) or u is Hero:
 			continue
 		var p := smooth(u)
-		var col := Art.GREEN if u.team == team else Color("e5523f")
+		var col := FRIEND if u.team == team else Art.DANGER
 		match u.kind:
 			Unit.Kind.MINION:
 				if u.hp < u.max_hp:
-					_bar(ci, p + Vector2(0, -u.radius - 16), u.radius * 2.0, 5, u.hp_frac(), col)
+					_bar(ci, p + Vector2(0, -u.radius - 14), u.radius * 1.8, 3, u.hp_frac(), col)
 			Unit.Kind.TOWER:
-				_bar(ci, p + Vector2(0, -92), 110, 11, u.hp_frac(), col)
+				_bar(ci, p + Vector2(0, -88), 104, 6, u.hp_frac(), col)
 			Unit.Kind.CORE:
-				_bar(ci, p + Vector2(0, -140), 190, 15, u.hp_frac(), col)
+				_bar(ci, p + Vector2(0, -132), 180, 8, u.hp_frac(), col)
 			Unit.Kind.BOSS:
-				_bar(ci, p + Vector2(0, -112), 190, 14, u.hp_frac(), Art.TEAM_LIGHT[2])
-				Art.text(ci, p + Vector2(0, -130), "BOSS", 22, Art.CREAM, 1, 7)
+				_bar(ci, p + Vector2(0, -104), 180, 7, u.hp_frac(), Art.TEAM_LIGHT[2])
+				Art.label(ci, p + Vector2(0, -120), "Boss", 17, Art.CREAM, 1, 4)
 			_:
 				if u.build_t <= 0.0:
-					_bar(ci, p + Vector2(0, -48), 48, 6, u.hp_frac(), col)
+					_bar(ci, p + Vector2(0, -46), 44, 4, u.hp_frac(), col)
 	for h in world.heroes:
 		if not h.alive or not can_see(h):
 			continue
 		var p := smooth(h)
 		if h.air_t > 0.0:
 			p.y -= 70.0 * sin(PI * (1.0 - h.air_t / h.air_total))
-		var top := p + Vector2(0, -h.radius - 34)
+		var top := p + Vector2(0, -h.radius - 32)
 		var ours := h.team == team or looks_friendly(h)
-		var col := Color("8fe36b") if h == me else (Art.TEAM_LIGHT[team] if ours else Color("e5523f"))
+		var col := Color("b4d683") if h == me else (FRIEND if ours else Art.DANGER)
 		var shown: String = Defs.CLASSES[h.disguise].name if looks_friendly(h) else h.title
-		if h == me and h.disguise != "":
-			shown = "Disguised: " + Defs.CLASSES[h.disguise].name
-		elif h == me:
-			shown = "YOU"
-		Art.text(ci, top + Vector2(0, -12), shown, 18, Art.CREAM if ours else Color("ffb3a3"), 1, 6)
-		_bar(ci, top, 78, 9, h.hp_frac(), col, h.hp_frac() - 1.0)
+		if h == me:
+			shown = "" if h.disguise == "" else "Disguised: " + Defs.CLASSES[h.disguise].name
+		if shown != "":
+			Art.label(ci, top + Vector2(0, -11), shown, 14, Art.CREAM if ours else Color("f0a595"), 1, 4)
+		_bar(ci, top, 72, 6, h.hp_frac(), col, h.hp_frac() - 1.0, h.max_hp)
 		if h == me and h.uses_ammo():
-			_draw_clip(ci, top + Vector2(0, 14), h)
+			_draw_clip(ci, top + Vector2(0, 10), h)
 		if h.cls == "medic" and ours and h.team == team:
-			ci.draw_rect(Rect2(top.x - 39, top.y + 14, 78 * h.uber, 5), Art.GOLD)
+			_bar(ci, top + Vector2(0, 17 if h == me else 10), 72, 3, h.uber, Art.TEAM_LIGHT[team])
 		if h == me and h.cls == "sniper" and h.charge > 0.0:
-			_bar(ci, p + Vector2(0, h.radius + 16), 90, 8, h.charge, Art.GOLD if h.charge < 1.0 else Color("ff6a3d"))
+			_bar(ci, p + Vector2(0, h.radius + 16), 80, 4, h.charge, Art.CREAM if h.charge < 1.0 else Art.GOLD)
 		if h == me and h.wpn.kind == "minigun" and h.spin > 0.0 and h.spin < 1.0:
-			_bar(ci, p + Vector2(0, h.radius + 16), 60, 6, h.spin, Art.CREAM)
+			_bar(ci, p + Vector2(0, h.radius + 16), 60, 4, h.spin, Art.CREAM)
 	for s in _texts:
 		var k: float = minf(1.0, s.t / s.max * 2.0)
-		Art.text(ci, s.p, s.s, s.size, Color(s.c, k), 1, 8)
+		Art.text(ci, s.p, s.s, s.size, Color(s.c, k), 1, 4, Art.BOLD)
 
 
-## Small boxes under the player's health bar: bullets that are loaded now.
+## Small marks under the player's health bar: bullets that are loaded now.
 func _draw_clip(ci: Layer, at: Vector2, h: Hero) -> void:
 	var n: int = h.wpn.clip
-	ci.draw_rect(Rect2(at.x - 42, at.y - 3, 84, 11), Art.INK)
 	if n > 12:
-		ci.draw_rect(Rect2(at.x - 39, at.y, 78.0 * h.clip / n, 5), Art.GOLD)
+		_bar(ci, at, 72, 3, float(h.clip) / n, Art.GOLD)
 		return
-	var w := 78.0 / n
+	ci.draw_rect(Rect2(at.x - 37.5, at.y - 1.5, 75, 6), Color(0.06, 0.06, 0.07, 0.85))
+	var w := 72.0 / n
 	for i in n:
-		ci.draw_rect(Rect2(at.x - 39 + i * w + 1, at.y, w - 2, 5), Art.GOLD if i < h.clip else Color("5a4a3a"))
+		ci.draw_rect(Rect2(at.x - 36 + i * w + 0.5, at.y, w - 1.0, 3), Art.GOLD if i < h.clip else Color(1, 1, 1, 0.12))
