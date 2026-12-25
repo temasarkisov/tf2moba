@@ -8,7 +8,7 @@ A 2D arena MOBA with Team Fortress 2 classes and a worn 1960s industrial look.
 
 ## Install and play
 
-You need a computer with a keyboard and mouse. You do not need Godot.
+You need a computer with a keyboard and mouse, or an Android phone or tablet. You do not need Godot.
 Download the game from the [Releases page](https://github.com/temasarkisov/tf2moba/releases/latest).
 
 **Windows**
@@ -20,6 +20,13 @@ Download the game from the [Releases page](https://github.com/temasarkisov/tf2mo
 1. Download `TF2MOBA-mac.zip` and unzip it.
 2. Open the app. The Mac will block it the first time. Close that message.
 3. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
+
+**Android** (7.0 or newer, 64-bit)
+1. Download `TF2MOBA-android.apk` on the phone and open it.
+2. The phone asks if this app (your browser or messenger) can install apps. Allow it, go back, and tap **Install**.
+3. If Google Play Protect shows a warning, tap **More details**, then **Install anyway**.
+
+It is the same game with touch controls. Phones and computers can play in one room.
 
 The warnings appear because the game is not signed with a paid developer certificate.
 
@@ -33,6 +40,7 @@ The warnings appear because the game is not signed with a paid developer certifi
 - Up to 6 people, in one team or against each other. Bots play the other heroes.
 - A friend can join a running match. When somebody leaves, a bot takes over; with the same code they come back.
 - The match runs on the computer of the host. When the host leaves, it ends for everybody.
+- A phone can be the host too, but a computer is better: when the phone shows another app, the match stops for everybody.
 - The delay is under the small map, for example `42 ms, direct`. Below about 100 ms you hardly notice it.
 - A direct connection is the fastest. Then the computers know each other's internet address (IP).
 - Not every network allows a direct connection. Then the messages go over a small server, and if that does not work
@@ -50,6 +58,18 @@ The warnings appear because the game is not signed with a paid developer certifi
 | Right mouse, Space, E | Class abilities (shown at the bottom of the screen) |
 | 1, 2 | Choose an upgrade (or click on the card) |
 | Esc | Pause, change class, sound |
+
+On a phone:
+
+| Finger | What it does |
+|---|---|
+| Left thumb | Move |
+| Right stick, drag | Aim and shoot. The aim helps a little when you almost hit |
+| Right stick, tap or hold | Shoot at the closest enemy |
+| Right stick with Sniper Rifle or bow | Hold to charge, let go to shoot. Rifle: back to the middle = no shot |
+| Round buttons | Abilities. Tap, or drag to choose the direction or place. Heal Beam, Spin Up and Running Gloves: tap on, tap off |
+| Tap on a card | Choose an upgrade |
+| Back button | Pause |
 
 ## Rules
 
@@ -122,6 +142,15 @@ godot --path .
 The rules do not know about graphics or the keyboard: every hero gets a small `Cmd` object each tick.
 Bots, the keyboard and friends over the internet all fill in the same object.
 
+### The phone version
+
+There is one project for computers and phones. The rules, the bots and online play are the same files, only the controls
+and the screens are different: `scripts/view/touch*.gd`. `touch.gd` decides which version runs.
+To try it on a computer: `godot --path . -- --touch`.
+
+`python3 tools/build_android.py` makes the APK. The file explains what you need for it, and why you must keep the key safe.
+Before a new version, make `version/code` in `export_presets.cfg` bigger, or phones will not install the update.
+
 ### How online play works
 
 The host runs the real match. Guests send their `Cmd` objects and get about 30 small pictures of the match per second.
@@ -155,6 +184,7 @@ On a Mac, the same pictures without opening a window (you can keep working):
 
 ```
 python3 tests/capture_bg.py input
+python3 tests/capture_bg.py touch            # the phone version with real finger events, more in tests/touch.gd
 ```
 
 ## Credits

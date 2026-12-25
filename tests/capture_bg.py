@@ -3,6 +3,7 @@
 
     python3 tests/capture_bg.py menu
     python3 tests/capture_bg.py soldier rocket banner 0 3 40 2
+    python3 tests/capture_bg.py touch            the phone version, see touch.gd
 
 Godot's "embedded" mode draws without a window, but it wants an editor to talk to.
 This script plays the editor: it accepts the connection and ignores what it receives.
@@ -15,6 +16,8 @@ import threading
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMEOUT = 50
+PHONE = sys.argv[1:2] == ["touch"]
+SIZE = next((a for a in sys.argv[2:] if PHONE and a[0].isdigit()), "1600x720" if PHONE else "1600x900")
 
 
 def swallow(server):
@@ -31,10 +34,10 @@ def main():
     threading.Thread(target=swallow, args=(server,), daemon=True).start()
     cmd = ["godot", "--path", PROJECT, "--embedded", "--audio-driver", "Dummy",
            "--remote-debug", "tcp://127.0.0.1:%d" % server.getsockname()[1],
-           "--wid", "1", "--editor-pid", str(os.getpid()), "--resolution", "1600x900",
-           "--script", "tests/capture.gd", "--", *sys.argv[1:]]
+           "--wid", "1", "--editor-pid", str(os.getpid()), "--resolution", SIZE,
+           "--script", "tests/touch.gd" if PHONE else "tests/capture.gd", "--", *sys.argv[1:], *(["--touch"] if PHONE else [])]
     game = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    late = threading.Timer(TIMEOUT, game.kill)
+    late = threading.Timer(TIMEOUT * (8 if PHONE else 1), game.kill)
     late.start()
     broken = False
     for line in game.stdout:

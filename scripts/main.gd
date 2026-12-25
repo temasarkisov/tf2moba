@@ -2,8 +2,9 @@ extends Node
 ## Joins everything: menu -> match -> result. Reads keyboard and mouse for the player.
 ## With friends: menu -> room -> match -> result -> room. See scripts/net/online.gd.
 
-var menu := Menu.new()
-var room := Room.new()
+var touch := Touch.on()      # the phone version, see scripts/view/touch.gd
+var menu: Menu = TouchMenu.new() if touch else Menu.new()
+var room: Room = TouchRoom.new() if touch else Room.new()
 var online := Online.new()
 var sfx := Sfx.new()
 var ui := CanvasLayer.new()
@@ -18,6 +19,8 @@ var autopilot: Bot = null    # tests/capture.gd lets a bot play for the human
 
 
 func _ready() -> void:
+	if touch:
+		Touch.prepare(get_tree())
 	add_child(sfx)
 	add_child(ui)
 	menu.sfx = sfx
@@ -43,6 +46,22 @@ func _ready() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		online.leave()   # the friends see at once that we are gone
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_go_back()
+	elif what == NOTIFICATION_APPLICATION_PAUSED and world != null and world.winner < 0:   # another app is open now
+		_pause(true)
+
+
+## The back button of a phone.
+func _go_back() -> void:
+	if menu.visible and (menu.in_match or menu.in_room):
+		_close_class_menu()
+	elif world != null:
+		if world.winner < 0: _pause(not paused)
+	elif room.visible:
+		if not online.active(): _on_room("back")   # in a room only the button "Leave" leaves
+	else:
+		get_tree().quit()
 
 
 func _on_menu_play(cls: String, items: Array[String], team: int) -> void:
@@ -80,9 +99,10 @@ func _show_match(w: World, player: Hero) -> void:
 	me = player
 	view = GameView.new()
 	add_child(view)
+	if touch: view.zoom = Touch.ZOOM
 	view.setup(world, me, sfx)
 	view.mouse_screen = get_viewport().get_visible_rect().size * Vector2(0.5, 0.3)
-	hud = Hud.new()
+	hud = TouchHud.new(menu) if touch else Hud.new()
 	hud.net = online if online.active() else null
 	ui.add_child(hud)
 	hud.setup(world, me, view)
@@ -166,6 +186,7 @@ func _on_hud(id: String) -> void:
 				_to_room()
 				return
 	match id:
+		"pause": _pause(true)
 		"resume": _pause(false)
 		"mute": sfx.muted = not sfx.muted
 		"class":
@@ -197,7 +218,7 @@ func _pause(on: bool) -> void:
 
 
 func _input(ev: InputEvent) -> void:
-	if ev is InputEventMouse and view != null and is_instance_valid(view):
+	if not touch and ev is InputEventMouse and view != null and is_instance_valid(view):
 		view.mouse_screen = ev.position
 
 
@@ -241,6 +262,9 @@ func _read_input() -> Cmd:
 	c.pick = pick
 	pick = 0
 	if menu.visible or paused:
+		return c
+	if touch:
+		(hud as TouchHud).pad.fill(c, 1.0 / 60.0)
 		return c
 	var v := Vector2(
 		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT))

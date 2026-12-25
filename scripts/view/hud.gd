@@ -244,7 +244,7 @@ func _draw_minimap() -> void:
 	var at := MAP_AT
 	var s := MAP_SIZE
 	var k := s.x / Arena.SIZE.x
-	var win := get_viewport_rect().size / GameView.ZOOM * k
+	var win := get_viewport_rect().size / view.zoom * k
 	draw_rect(Rect2(at + view.camera.position * k - win * 0.5, win).intersection(Rect2(at, s)), Color(1, 1, 1, 0.4), false, 1.0)
 	for p in world.goals.points:
 		var q := at + view.vp(p.pos) * k
@@ -520,12 +520,20 @@ func _draw_pause() -> void:
 	_button(Rect2(c.x - 160, c.y + 4, 320, 52), "Sound: " + ("off" if view.sfx.muted else "on"), "mute")
 	if net == null:
 		_button(Rect2(c.x - 160, c.y + 66, 320, 52), "Leave match", "menu")
-		Art.text(self, c + Vector2(0, 166), "WASD  move     Mouse  aim     1 / 2  upgrade     Esc  pause", 16, Art.MUTED, 1, 0, Art.BODY)
+		Art.text(self, c + Vector2(0, 166), _keys_help(), 16, Art.MUTED, 1, 0, Art.BODY)
 		return
 	_button(Rect2(c.x - 160, c.y + 66, 154, 52), "Copy code", "code")
 	_button(Rect2(c.x + 6, c.y + 66, 154, 52), "Leave", "menu")
 	Art.text(self, c + Vector2(0, 150), "The match goes on while this menu is open.", 17, Art.CREAM, 1, 0, Art.BODY)
 	Art.text(self, c + Vector2(0, 176), "It ends for everybody if you leave." if net.role == "host" else "If you leave, a bot plays your hero.", 17, Art.MUTED, 1, 0, Art.BODY)
+
+
+func _keys_help() -> String:
+	return "WASD  move     Mouse  aim     1 / 2  upgrade     Esc  pause"
+
+
+func _pick_help() -> String:
+	return "Ready: press 1 or 2 in the match"
 
 
 ## The list in the pause menu: chosen upgrades and when the next one comes.
@@ -547,7 +555,7 @@ func _draw_upgrades(r: Rect2) -> void:
 			draw_multiline_string(Art.BODY, box.position + Vector2(14, 50), u[1], HORIZONTAL_ALIGNMENT_LEFT, box.size.x - 28, 16, 2, Art.MUTED.lightened(0.15))
 		else:
 			var ready := me.level >= Levels.STEPS[i]
-			Art.label(self, box.get_center(), "Ready: press 1 or 2 in the match" if ready else "Upgrade at level %d" % Levels.STEPS[i], 16, Art.GOLD if ready else Art.MUTED, 1)
+			Art.label(self, box.get_center(), _pick_help() if ready else "Upgrade at level %d" % Levels.STEPS[i], 16, Art.GOLD if ready else Art.MUTED, 1)
 
 
 func _draw_result() -> void:

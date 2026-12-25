@@ -3,7 +3,6 @@ extends Node2D
 ## Draws the match. Everything is drawn in "view space": the player's own base is always at
 ## the bottom, so a BLU player sees the map turned by 180 degrees and also plays bottom -> top.
 
-const ZOOM := 0.95
 const WALL_H := 28.0
 const FRIEND := Color("8aa86a")
 
@@ -22,6 +21,7 @@ var team := 0
 var sfx: Sfx
 var frozen := false
 var time := 0.0
+var zoom := 0.95
 var aim_world := Vector2.ZERO
 var mouse_screen := Vector2(800, 300)
 
@@ -74,7 +74,7 @@ func setup(w: World, player: Hero, sounds: Sfx) -> void:
 	add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 	_glow.material = add
 	_bars = _layer(_draw_bars, 9)
-	camera.zoom = Vector2(ZOOM, ZOOM)
+	camera.zoom = Vector2(zoom, zoom)
 	camera.position = vp(me.pos)
 	add_child(camera)
 	camera.make_current()
@@ -151,7 +151,7 @@ func _move_camera(dt: float) -> void:
 	if me.alive:
 		var lead := 0.5 if me.scoped or (me.charge > 0.0 and me.cls == "sniper") else 0.16
 		goal += (mouse_view() - goal).limit_length(1300.0) * lead
-	var half := get_viewport_rect().size / ZOOM * 0.5
+	var half := get_viewport_rect().size / zoom * 0.5
 	goal.x = clampf(goal.x, minf(half.x - 80.0, Arena.SIZE.x * 0.5), maxf(Arena.SIZE.x - half.x + 80.0, Arena.SIZE.x * 0.5))
 	goal.y = clampf(goal.y, half.y - 100.0, Arena.SIZE.y - half.y + 130.0)
 	var far := camera.position.distance_to(goal) > 1500.0
@@ -161,7 +161,7 @@ func _move_camera(dt: float) -> void:
 
 
 func _sync_units(dt: float) -> void:
-	var screen := Rect2(camera.position - get_viewport_rect().size / ZOOM * 0.5, get_viewport_rect().size / ZOOM).grow(180.0)
+	var screen := Rect2(camera.position - get_viewport_rect().size / zoom * 0.5, get_viewport_rect().size / zoom).grow(180.0)
 	var alive := {}
 	for u in world.units:
 		if not u.alive or not can_see(u):
